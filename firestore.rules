@@ -1,0 +1,2218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'agusdarmawanlpp@gmail.com';
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string
+        && emailKey.size() >= 3
+        && emailKey.size() <= 150
+        && emailKey.matches('^[a-zA-Z0-9_.+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      ) || (
+        isSignedIn()
+        && exists(/databases/$(database)/documents/master_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/master_users/$(request.auth.uid)).data.status == 'Aktif'
+        && get(/databases/$(database)/documents/master_users/$(request.auth.uid)).data.role == 'admin'
+      ) || (
+        isSignedIn()
+        && exists(/databases/$(database)/documents/user_email_index/$(request.auth.token.email))
+        && get(/databases/$(database)/documents/user_email_index/$(request.auth.token.email)).data.status == 'Aktif'
+        && get(/databases/$(database)/documents/user_email_index/$(request.auth.token.email)).data.role == 'admin'
+      );
+    }
+
+    function hasRole(roles) {
+      return isSignedIn() && (
+        (
+          exists(/databases/$(database)/documents/master_users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/master_users/$(request.auth.uid)).data.status == 'Aktif'
+          && get(/databases/$(database)/documents/master_users/$(request.auth.uid)).data.role in roles
+        ) || (
+          exists(/databases/$(database)/documents/user_email_index/$(request.auth.token.email))
+          && get(/databases/$(database)/documents/user_email_index/$(request.auth.token.email)).data.status == 'Aktif'
+          && get(/databases/$(database)/documents/user_email_index/$(request.auth.token.email)).data.role in roles
+        )
+      );
+    }
+
+    function isStaffEditor() {
+      return isAdmin() || hasRole(['admin', 'adminTUK']);
+    }
+
+    function isAssessorOrStaff() {
+      return isAdmin() || hasRole(['admin', 'adminTUK', 'asesor']);
+    }
+
+    // ==================== EXISTING IA & AK VALIDATORS ====================
+
+    function isValidIA01Observation(data) {
+      return data.keys().hasAll([
+          'id', 'asesiId', 'skemaId', 'namaSkema', 'asesiName', 'asesorName',
+          'rekomendasi', 'totalKuk', 'kompetenCount', 'belumKompetenCount',
+          'observasiItems', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'asesiId', 'skemaId', 'kodeSkema', 'namaSkema', 'asesiName',
+          'asesorName', 'tuk', 'tanggalAsesmen', 'rekomendasi', 'umpanBalik',
+          'totalKuk', 'kompetenCount', 'belumKompetenCount', 'observasiItems',
+          'tandaTanganAsesor', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.asesiId)
+        && isValidId(data.skemaId)
+        && (!('kodeSkema' in data) || (data.kodeSkema is string && data.kodeSkema.size() <= 64))
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && data.asesorName is string && data.asesorName.size() >= 1 && data.asesorName.size() <= 150
+        && (!('tuk' in data) || (data.tuk is string && data.tuk.size() <= 200))
+        && (!('tanggalAsesmen' in data) || (data.tanggalAsesmen is string && data.tanggalAsesmen.size() <= 32))
+        && data.rekomendasi in ['Proses', 'Kompeten', 'Belum Kompeten']
+        && (!('umpanBalik' in data) || (data.umpanBalik is string && data.umpanBalik.size() <= 2000))
+        && data.totalKuk is number && data.totalKuk >= 0 && data.totalKuk <= 150
+        && data.kompetenCount is number && data.kompetenCount >= 0 && data.kompetenCount <= 150
+        && data.belumKompetenCount is number && data.belumKompetenCount >= 0 && data.belumKompetenCount <= 150
+        && data.observasiItems is list && data.observasiItems.size() <= 150
+        && (data.observasiItems.size() == 0 || data.observasiItems[0] is map)
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIA02Task(data) {
+      return data.keys().hasAll([
+          'id', 'asesiId', 'asesiEmail', 'asesiName', 'asesorName', 'skemaId',
+          'namaSkema', 'durasiMenit', 'judulTugas', 'perlengkapanList', 'unitKukItems',
+          'buktiKompetensiList', 'pernyataanAsesiDisetujui', 'rekomendasi',
+          'totalKuk', 'kompetenCount', 'belumKompetenCount', 'status',
+          'ownerUid', 'asesiUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'asesiId', 'asesiEmail', 'asesiName', 'asesorName', 'skemaId',
+          'kodeSkema', 'namaSkema', 'mukId', 'kodeMuk', 'namaMuk', 'kodeInstrumen',
+          'namaInstrumen', 'tuk', 'tanggalAsesmen', 'durasiMenit', 'judulTugas',
+          'petunjukUmum', 'skenarioTugas', 'perlengkapanList', 'unitKukItems',
+          'pelaksanaanCatatan', 'buktiKompetensiList', 'tanggalPelaksanaanAsesi',
+          'waktuMulaiAsesi', 'waktuSelesaiAsesi', 'pernyataanAsesiDisetujui',
+          'tandaTanganAsesi', 'rekomendasi', 'umpanBalikAsesor', 'tandaTanganAsesor',
+          'tanggalObservasiAsesor', 'totalKuk', 'kompetenCount', 'belumKompetenCount',
+          'status', 'ownerUid', 'asesiUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.asesiId)
+        && data.asesiEmail is string && data.asesiEmail.size() <= 150
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && data.asesorName is string && data.asesorName.size() >= 1 && data.asesorName.size() <= 150
+        && isValidId(data.skemaId)
+        && (!('kodeSkema' in data) || (data.kodeSkema is string && data.kodeSkema.size() <= 64))
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && (!('mukId' in data) || (data.mukId is string && data.mukId.size() <= 128))
+        && (!('kodeMuk' in data) || (data.kodeMuk is string && data.kodeMuk.size() <= 64))
+        && (!('namaMuk' in data) || (data.namaMuk is string && data.namaMuk.size() <= 200))
+        && (!('kodeInstrumen' in data) || (data.kodeInstrumen is string && data.kodeInstrumen.size() <= 64))
+        && (!('namaInstrumen' in data) || (data.namaInstrumen is string && data.namaInstrumen.size() <= 200))
+        && (!('tuk' in data) || (data.tuk is string && data.tuk.size() <= 200))
+        && (!('tanggalAsesmen' in data) || (data.tanggalAsesmen is string && data.tanggalAsesmen.size() <= 32))
+        && data.durasiMenit is number && data.durasiMenit >= 1 && data.durasiMenit <= 600
+        && data.judulTugas is string && data.judulTugas.size() >= 1 && data.judulTugas.size() <= 250
+        && (!('petunjukUmum' in data) || (data.petunjukUmum is string && data.petunjukUmum.size() <= 3000))
+        && (!('skenarioTugas' in data) || (data.skenarioTugas is string && data.skenarioTugas.size() <= 5000))
+        && data.perlengkapanList is list && data.perlengkapanList.size() <= 30
+        && (data.perlengkapanList.size() == 0 || data.perlengkapanList[0] is string)
+        && data.unitKukItems is list && data.unitKukItems.size() <= 150
+        && (data.unitKukItems.size() == 0 || data.unitKukItems[0] is map)
+        && (!('pelaksanaanCatatan' in data) || (data.pelaksanaanCatatan is string && data.pelaksanaanCatatan.size() <= 4000))
+        && data.buktiKompetensiList is list && data.buktiKompetensiList.size() <= 20
+        && (data.buktiKompetensiList.size() == 0 || data.buktiKompetensiList[0] is map)
+        && (!('tanggalPelaksanaanAsesi' in data) || (data.tanggalPelaksanaanAsesi is string && data.tanggalPelaksanaanAsesi.size() <= 32))
+        && (!('waktuMulaiAsesi' in data) || (data.waktuMulaiAsesi is string && data.waktuMulaiAsesi.size() <= 16))
+        && (!('waktuSelesaiAsesi' in data) || (data.waktuSelesaiAsesi is string && data.waktuSelesaiAsesi.size() <= 16))
+        && data.pernyataanAsesiDisetujui is bool
+        && (!('tandaTanganAsesi' in data) || (data.tandaTanganAsesi is string && data.tandaTanganAsesi.size() <= 65000))
+        && data.rekomendasi in ['Proses', 'Kompeten', 'Belum Kompeten']
+        && (!('umpanBalikAsesor' in data) || (data.umpanBalikAsesor is string && data.umpanBalikAsesor.size() <= 2000))
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && (!('tanggalObservasiAsesor' in data) || (data.tanggalObservasiAsesor is string && data.tanggalObservasiAsesor.size() <= 32))
+        && data.totalKuk is number && data.totalKuk >= 0 && data.totalKuk <= 150
+        && data.kompetenCount is number && data.kompetenCount >= 0 && data.kompetenCount <= 150
+        && data.belumKompetenCount is number && data.belumKompetenCount >= 0 && data.belumKompetenCount <= 150
+        && data.status in ['Draft', 'Diterbitkan ke Asesi', 'Dikerjakan Asesi', 'Selesai Dinilai']
+        && isValidId(data.ownerUid)
+        && data.asesiUid is string && data.asesiUid.size() <= 128 && (data.asesiUid == '' || data.asesiUid.matches('^[a-zA-Z0-9_\\-]+$'))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIA03Assessment(data) {
+      return data.keys().hasAll([
+          'id', 'asesiId', 'skemaId', 'jadwalId', 'unitId', 'namaSkema',
+          'kodeUnit', 'judulUnit', 'asesiName', 'asesorName', 'pertanyaanItems',
+          'totalPertanyaan', 'terjawabCount', 'kompetenCount', 'belumKompetenCount',
+          'rekomendasi', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'asesiId', 'skemaId', 'jadwalId', 'unitId', 'kodeSkema',
+          'namaSkema', 'kodeJadwal', 'namaJadwal', 'tanggalJadwal', 'tuk',
+          'kodeUnit', 'judulUnit', 'kodeMuk', 'kodeInstrumen', 'asesiName',
+          'asesorName', 'tanggalTanyaJawab', 'pertanyaanItems', 'totalPertanyaan',
+          'terjawabCount', 'kompetenCount', 'belumKompetenCount', 'catatanUmumAsesor',
+          'umpanBalik', 'rekomendasi', 'tandaTanganAsesor', 'tandaTanganAsesi',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.asesiId)
+        && isValidId(data.skemaId)
+        && isValidId(data.jadwalId)
+        && isValidId(data.unitId)
+        && (!('kodeSkema' in data) || (data.kodeSkema is string && data.kodeSkema.size() <= 64))
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && (!('kodeJadwal' in data) || (data.kodeJadwal is string && data.kodeJadwal.size() <= 64))
+        && (!('namaJadwal' in data) || (data.namaJadwal is string && data.namaJadwal.size() <= 200))
+        && (!('tanggalJadwal' in data) || (data.tanggalJadwal is string && data.tanggalJadwal.size() <= 32))
+        && (!('tuk' in data) || (data.tuk is string && data.tuk.size() <= 200))
+        && data.kodeUnit is string && data.kodeUnit.size() >= 1 && data.kodeUnit.size() <= 64
+        && data.judulUnit is string && data.judulUnit.size() >= 1 && data.judulUnit.size() <= 250
+        && (!('kodeMuk' in data) || (data.kodeMuk is string && data.kodeMuk.size() <= 64))
+        && (!('kodeInstrumen' in data) || (data.kodeInstrumen is string && data.kodeInstrumen.size() <= 64))
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && data.asesorName is string && data.asesorName.size() >= 1 && data.asesorName.size() <= 150
+        && (!('tanggalTanyaJawab' in data) || (data.tanggalTanyaJawab is string && data.tanggalTanyaJawab.size() <= 32))
+        && data.pertanyaanItems is list && data.pertanyaanItems.size() <= 100
+        && (data.pertanyaanItems.size() == 0 || data.pertanyaanItems[0] is map)
+        && data.totalPertanyaan is number && data.totalPertanyaan >= 0 && data.totalPertanyaan <= 100
+        && data.terjawabCount is number && data.terjawabCount >= 0 && data.terjawabCount <= 100
+        && data.kompetenCount is number && data.kompetenCount >= 0 && data.kompetenCount <= 100
+        && data.belumKompetenCount is number && data.belumKompetenCount >= 0 && data.belumKompetenCount <= 100
+        && (!('catatanUmumAsesor' in data) || (data.catatanUmumAsesor is string && data.catatanUmumAsesor.size() <= 3000))
+        && (!('umpanBalik' in data) || (data.umpanBalik is string && data.umpanBalik.size() <= 2000))
+        && data.rekomendasi in ['Proses', 'Kompeten', 'Belum Kompeten']
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && (!('tandaTanganAsesi' in data) || (data.tandaTanganAsesi is string && data.tandaTanganAsesi.size() <= 65000))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIA05BankQuestion(data) {
+      return data.keys().hasAll([
+          'id', 'skemaId', 'namaSkema', 'unitId', 'kodeUnit', 'judulUnit',
+          'elemenId', 'kukId', 'tipe', 'pertanyaan', 'opsiList', 'bobot',
+          'tingkatKesulitan', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'skemaId', 'kodeSkema', 'namaSkema', 'unitId', 'kodeUnit',
+          'judulUnit', 'elemenId', 'kodeElemen', 'kukId', 'kodeKuk',
+          'deskripsiKuk', 'kodeMuk', 'tipe', 'pertanyaan', 'opsiList',
+          'kunciJawaban', 'rubrikUraian', 'bobot', 'tingkatKesulitan',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.skemaId)
+        && (!('kodeSkema' in data) || (data.kodeSkema is string && data.kodeSkema.size() <= 64))
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && isValidId(data.unitId)
+        && data.kodeUnit is string && data.kodeUnit.size() >= 1 && data.kodeUnit.size() <= 64
+        && data.judulUnit is string && data.judulUnit.size() >= 1 && data.judulUnit.size() <= 250
+        && isValidId(data.elemenId)
+        && (!('kodeElemen' in data) || (data.kodeElemen is string && data.kodeElemen.size() <= 32))
+        && isValidId(data.kukId)
+        && (!('kodeKuk' in data) || (data.kodeKuk is string && data.kodeKuk.size() <= 32))
+        && (!('deskripsiKuk' in data) || (data.deskripsiKuk is string && data.deskripsiKuk.size() <= 350))
+        && (!('kodeMuk' in data) || (data.kodeMuk is string && data.kodeMuk.size() <= 64))
+        && data.tipe in ['Pilihan Ganda', 'Benar / Salah', 'Isian Singkat', 'Uraian']
+        && data.pertanyaan is string && data.pertanyaan.size() >= 1 && data.pertanyaan.size() <= 1000
+        && data.opsiList is list && data.opsiList.size() <= 6
+        && (data.opsiList.size() == 0 || data.opsiList[0] is string)
+        && (!('kunciJawaban' in data) || (data.kunciJawaban is string && data.kunciJawaban.size() <= 600))
+        && (!('rubrikUraian' in data) || (data.rubrikUraian is string && data.rubrikUraian.size() <= 1000))
+        && data.bobot is number && data.bobot >= 1 && data.bobot <= 100
+        && data.tingkatKesulitan in ['Dasar', 'Menengah', 'Lanjut']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIA05ExamPackage(data) {
+      return data.keys().hasAll([
+          'id', 'skemaId', 'namaSkema', 'jadwalId', 'asesorName', 'judulUjian',
+          'durasiMenit', 'passingGrade', 'acakSoal', 'status', 'questions',
+          'totalSoal', 'totalBobot', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'skemaId', 'kodeSkema', 'namaSkema', 'kodeMuk', 'kodeInstrumen',
+          'jadwalId', 'kodeJadwal', 'namaJadwal', 'tuk', 'asesorName', 'judulUjian',
+          'petunjukUjian', 'durasiMenit', 'passingGrade', 'acakSoal', 'status',
+          'questions', 'totalSoal', 'totalBobot', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.skemaId)
+        && (!('kodeSkema' in data) || (data.kodeSkema is string && data.kodeSkema.size() <= 64))
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && (!('kodeMuk' in data) || (data.kodeMuk is string && data.kodeMuk.size() <= 64))
+        && (!('kodeInstrumen' in data) || (data.kodeInstrumen is string && data.kodeInstrumen.size() <= 64))
+        && isValidId(data.jadwalId)
+        && (!('kodeJadwal' in data) || (data.kodeJadwal is string && data.kodeJadwal.size() <= 64))
+        && (!('namaJadwal' in data) || (data.namaJadwal is string && data.namaJadwal.size() <= 200))
+        && (!('tuk' in data) || (data.tuk is string && data.tuk.size() <= 200))
+        && data.asesorName is string && data.asesorName.size() >= 1 && data.asesorName.size() <= 150
+        && data.judulUjian is string && data.judulUjian.size() >= 1 && data.judulUjian.size() <= 250
+        && (!('petunjukUjian' in data) || (data.petunjukUjian is string && data.petunjukUjian.size() <= 3000))
+        && data.durasiMenit is number && data.durasiMenit >= 1 && data.durasiMenit <= 300
+        && data.passingGrade is number && data.passingGrade >= 0 && data.passingGrade <= 100
+        && data.acakSoal is bool
+        && data.status in ['Draft', 'Diterbitkan', 'Ditutup']
+        && data.questions is list && data.questions.size() <= 100
+        && (data.questions.size() == 0 || data.questions[0] is map)
+        && data.totalSoal is number && data.totalSoal >= 0 && data.totalSoal <= 100
+        && data.totalBobot is number && data.totalBobot >= 0 && data.totalBobot <= 5000
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIA05ExamKeyBundle(data) {
+      return data.keys().hasAll(['id', 'examId', 'keys', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'examId', 'keys', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.examId)
+        && data.keys is list && data.keys.size() <= 100
+        && (data.keys.size() == 0 || data.keys[0] is map)
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIA05ExamAttempt(data) {
+      return data.keys().hasAll([
+          'id', 'examId', 'examOwnerUid', 'asesiUid', 'asesiId', 'asesiName',
+          'skemaId', 'namaSkema', 'judulUjian', 'durasiMenit', 'passingGrade',
+          'answers', 'skorObjektif', 'skorUraian', 'skorTotal', 'totalBobot',
+          'nilaiPersen', 'rekomendasi', 'status', 'startedAt', 'lastSavedAt',
+          'submittedAt', 'gradedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'examId', 'examOwnerUid', 'asesiUid', 'asesiId', 'asesiName',
+          'asesorName', 'skemaId', 'namaSkema', 'judulUjian', 'durasiMenit',
+          'passingGrade', 'answers', 'skorObjektif', 'skorUraian', 'skorTotal',
+          'totalBobot', 'nilaiPersen', 'rekomendasi', 'umpanBalikAsesor',
+          'tandaTanganAsesor', 'status', 'startedAt', 'lastSavedAt', 'submittedAt',
+          'gradedAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.examId)
+        && isValidId(data.examOwnerUid)
+        && isValidId(data.asesiUid)
+        && isValidId(data.asesiId)
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && (!('asesorName' in data) || (data.asesorName is string && data.asesorName.size() <= 150))
+        && isValidId(data.skemaId)
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && data.judulUjian is string && data.judulUjian.size() >= 1 && data.judulUjian.size() <= 250
+        && data.durasiMenit is number && data.durasiMenit >= 1 && data.durasiMenit <= 300
+        && data.passingGrade is number && data.passingGrade >= 0 && data.passingGrade <= 100
+        && data.answers is list && data.answers.size() <= 100
+        && (data.answers.size() == 0 || data.answers[0] is map)
+        && data.skorObjektif is number && data.skorObjektif >= 0 && data.skorObjektif <= 5000
+        && data.skorUraian is number && data.skorUraian >= 0 && data.skorUraian <= 5000
+        && data.skorTotal is number && data.skorTotal >= 0 && data.skorTotal <= 5000
+        && data.totalBobot is number && data.totalBobot >= 0 && data.totalBobot <= 5000
+        && data.nilaiPersen is number && data.nilaiPersen >= 0 && data.nilaiPersen <= 100
+        && data.rekomendasi in ['Proses', 'Kompeten', 'Belum Kompeten']
+        && (!('umpanBalikAsesor' in data) || (data.umpanBalikAsesor is string && data.umpanBalikAsesor.size() <= 2000))
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && data.status in ['Sedang Mengerjakan', 'Terkirim', 'Menunggu Koreksi Uraian', 'Selesai Dinilai']
+        && data.startedAt is timestamp
+        && data.lastSavedAt is timestamp
+        && data.submittedAt is timestamp
+        && data.gradedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAK03Feedback(data) {
+      return data.keys().hasAll([
+          'id', 'asesiId', 'asesiUid', 'asesiEmail', 'asesiName',
+          'asesorUid', 'asesorEmail', 'asesorName', 'skemaId', 'namaSkema',
+          'jadwalId', 'komponenItems', 'yaCount', 'tidakCount',
+          'ratingKepuasan', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'asesiId', 'asesiUid', 'asesiEmail', 'asesiName',
+          'asesorId', 'asesorUid', 'asesorEmail', 'asesorName',
+          'skemaId', 'kodeSkema', 'namaSkema', 'jadwalId', 'kodeJadwal',
+          'namaJadwal', 'tuk', 'tanggalAsesmen', 'komponenItems',
+          'yaCount', 'tidakCount', 'ratingKepuasan', 'catatanTambahanAsesi',
+          'tandaTanganAsesi', 'tanggalTandaTanganAsesi', 'tanggapanAsesor',
+          'tandaTanganAsesor', 'tanggalTanggapanAsesor', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.asesiId)
+        && isValidId(data.asesiUid)
+        && data.asesiEmail is string && data.asesiEmail.size() <= 150
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && (!('asesorId' in data) || (data.asesorId is string && data.asesorId.size() <= 128))
+        && data.asesorUid is string && data.asesorUid.size() <= 128 && (data.asesorUid == '' || data.asesorUid.matches('^[a-zA-Z0-9_\\-]+$'))
+        && data.asesorEmail is string && data.asesorEmail.size() <= 150
+        && data.asesorName is string && data.asesorName.size() >= 1 && data.asesorName.size() <= 150
+        && isValidId(data.skemaId)
+        && (!('kodeSkema' in data) || (data.kodeSkema is string && data.kodeSkema.size() <= 64))
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && isValidId(data.jadwalId)
+        && (!('kodeJadwal' in data) || (data.kodeJadwal is string && data.kodeJadwal.size() <= 64))
+        && (!('namaJadwal' in data) || (data.namaJadwal is string && data.namaJadwal.size() <= 200))
+        && (!('tuk' in data) || (data.tuk is string && data.tuk.size() <= 200))
+        && (!('tanggalAsesmen' in data) || (data.tanggalAsesmen is string && data.tanggalAsesmen.size() <= 32))
+        && data.komponenItems is list && data.komponenItems.size() <= 15
+        && (data.komponenItems.size() == 0 || data.komponenItems[0] is map)
+        && data.yaCount is number && data.yaCount >= 0 && data.yaCount <= 15
+        && data.tidakCount is number && data.tidakCount >= 0 && data.tidakCount <= 15
+        && data.ratingKepuasan is number && data.ratingKepuasan >= 1 && data.ratingKepuasan <= 5
+        && (!('catatanTambahanAsesi' in data) || (data.catatanTambahanAsesi is string && data.catatanTambahanAsesi.size() <= 2000))
+        && (!('tandaTanganAsesi' in data) || (data.tandaTanganAsesi is string && data.tandaTanganAsesi.size() <= 65000))
+        && (!('tanggalTandaTanganAsesi' in data) || (data.tanggalTandaTanganAsesi is string && data.tanggalTandaTanganAsesi.size() <= 32))
+        && (!('tanggapanAsesor' in data) || (data.tanggapanAsesor is string && data.tanggapanAsesor.size() <= 2000))
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && (!('tanggalTanggapanAsesor' in data) || (data.tanggalTanggapanAsesor is string && data.tanggalTanggapanAsesor.size() <= 32))
+        && data.status in ['Draft', 'Dikirim Asesi', 'Ditindaklanjuti Asesor']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAK02Decision(data) {
+      return data.keys().hasAll([
+          'id', 'asesiId', 'asesiUid', 'asesiEmail', 'asesiName',
+          'asesorUid', 'asesorEmail', 'asesorName', 'skemaId', 'namaSkema',
+          'jadwalId', 'unitDecisions', 'buktiRingkasan', 'keputusan',
+          'pernyataanAsesorDisetujui', 'pernyataanAsesiDiterima',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'asesiId', 'asesiUid', 'asesiEmail', 'asesiName',
+          'asesorId', 'asesorUid', 'asesorEmail', 'asesorName', 'asesorNoReg',
+          'skemaId', 'kodeSkema', 'namaSkema', 'jadwalId', 'kodeJadwal',
+          'namaJadwal', 'tuk', 'tanggalAsesmen', 'tanggalKeputusan',
+          'unitDecisions', 'buktiRingkasan', 'keputusan',
+          'catatanPertimbanganAsesor', 'tindakLanjut', 'identifikasiKesenjangan',
+          'pernyataanAsesorDisetujui', 'tandaTanganAsesor', 'tanggalTandaTanganAsesor',
+          'umpanBalikAsesi', 'pernyataanAsesiDiterima', 'tandaTanganAsesi',
+          'tanggalTandaTanganAsesi', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.asesiId)
+        && data.asesiUid is string && data.asesiUid.size() <= 128 && (data.asesiUid == '' || data.asesiUid.matches('^[a-zA-Z0-9_\\-]+$'))
+        && data.asesiEmail is string && data.asesiEmail.size() <= 150
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && (!('asesorId' in data) || (data.asesorId is string && data.asesorId.size() <= 128))
+        && isValidId(data.asesorUid)
+        && data.asesorEmail is string && data.asesorEmail.size() <= 150
+        && data.asesorName is string && data.asesorName.size() >= 1 && data.asesorName.size() <= 150
+        && (!('asesorNoReg' in data) || (data.asesorNoReg is string && data.asesorNoReg.size() <= 64))
+        && isValidId(data.skemaId)
+        && (!('kodeSkema' in data) || (data.kodeSkema is string && data.kodeSkema.size() <= 64))
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 200
+        && isValidId(data.jadwalId)
+        && (!('kodeJadwal' in data) || (data.kodeJadwal is string && data.kodeJadwal.size() <= 64))
+        && (!('namaJadwal' in data) || (data.namaJadwal is string && data.namaJadwal.size() <= 200))
+        && (!('tuk' in data) || (data.tuk is string && data.tuk.size() <= 200))
+        && (!('tanggalAsesmen' in data) || (data.tanggalAsesmen is string && data.tanggalAsesmen.size() <= 32))
+        && (!('tanggalKeputusan' in data) || (data.tanggalKeputusan is string && data.tanggalKeputusan.size() <= 32))
+        && data.unitDecisions is list && data.unitDecisions.size() <= 40
+        && (data.unitDecisions.size() == 0 || data.unitDecisions[0] is map)
+        && data.buktiRingkasan is list && data.buktiRingkasan.size() <= 12
+        && (data.buktiRingkasan.size() == 0 || data.buktiRingkasan[0] is map)
+        && data.keputusan in ['Belum Diputuskan', 'Kompeten', 'Belum Kompeten']
+        && (!('catatanPertimbanganAsesor' in data) || (data.catatanPertimbanganAsesor is string && data.catatanPertimbanganAsesor.size() <= 3000))
+        && (!('tindakLanjut' in data) || (data.tindakLanjut is string && data.tindakLanjut.size() <= 2000))
+        && (!('identifikasiKesenjangan' in data) || (data.identifikasiKesenjangan is string && data.identifikasiKesenjangan.size() <= 2000))
+        && data.pernyataanAsesorDisetujui is bool
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && (!('tanggalTandaTanganAsesor' in data) || (data.tanggalTandaTanganAsesor is string && data.tanggalTandaTanganAsesor.size() <= 32))
+        && (!('umpanBalikAsesi' in data) || (data.umpanBalikAsesi is string && data.umpanBalikAsesi.size() <= 2000))
+        && data.pernyataanAsesiDiterima is bool
+        && (!('tandaTanganAsesi' in data) || (data.tandaTanganAsesi is string && data.tandaTanganAsesi.size() <= 65000))
+        && (!('tanggalTandaTanganAsesi' in data) || (data.tanggalTandaTanganAsesi is string && data.tanggalTandaTanganAsesi.size() <= 32))
+        && data.status in ['Draft', 'Ditetapkan Asesor', 'Diterima Asesi']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==================== MASTER & WORKFLOW VALIDATORS ====================
+
+    function isValidMasterSkema(data) {
+      return data.keys().hasAll([
+          'id', 'kodeSkema', 'namaSkema', 'kategori', 'level', 'jumlahUnit',
+          'biaya', 'status', 'deskripsi', 'persyaratan', 'kelompokKerjaList',
+          'unitKompetensiList', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kodeSkema', 'namaSkema', 'kategori', 'level', 'jumlahUnit',
+          'biaya', 'status', 'deskripsi', 'persyaratan', 'kelompokKerjaList',
+          'unitKompetensiList', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.kodeSkema is string && data.kodeSkema.size() >= 1 && data.kodeSkema.size() <= 64
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 220
+        && data.kategori is string && data.kategori.size() <= 100
+        && data.level is number && data.level >= 1 && data.level <= 9
+        && data.jumlahUnit is number && data.jumlahUnit >= 0 && data.jumlahUnit <= 100
+        && data.biaya is number && data.biaya >= 0 && data.biaya <= 50000000
+        && data.status in ['Aktif', 'Nonaktif']
+        && data.deskripsi is string && data.deskripsi.size() <= 1500
+        && data.persyaratan is list && data.persyaratan.size() <= 20
+        && (data.persyaratan.size() == 0 || data.persyaratan[0] is string)
+        && data.kelompokKerjaList is list && data.kelompokKerjaList.size() <= 20
+        && (data.kelompokKerjaList.size() == 0 || data.kelompokKerjaList[0] is map)
+        && data.unitKompetensiList is list && data.unitKompetensiList.size() <= 40
+        && (data.unitKompetensiList.size() == 0 || data.unitKompetensiList[0] is map)
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMasterMuk(data) {
+      return data.keys().hasAll([
+          'id', 'skemaId', 'kodeMuk', 'namaMuk', 'versi', 'penyusun',
+          'status', 'catatan', 'updatedAtStr', 'instruments', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'skemaId', 'kodeMuk', 'namaMuk', 'versi', 'penyusun',
+          'status', 'catatan', 'updatedAtStr', 'instruments', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.skemaId)
+        && data.kodeMuk is string && data.kodeMuk.size() >= 1 && data.kodeMuk.size() <= 64
+        && data.namaMuk is string && data.namaMuk.size() >= 1 && data.namaMuk.size() <= 220
+        && data.versi is string && data.versi.size() <= 32
+        && data.penyusun is string && data.penyusun.size() <= 150
+        && data.status in ['Aktif', 'Revisi', 'Draft']
+        && data.catatan is string && data.catatan.size() <= 1000
+        && data.updatedAtStr is string && data.updatedAtStr.size() <= 32
+        && data.instruments is list && data.instruments.size() <= 30
+        && (data.instruments.size() == 0 || data.instruments[0] is map)
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMasterTuk(data) {
+      return data.keys().hasAll([
+          'id', 'kodeTUK', 'namaTUK', 'jenis', 'alamat', 'kapasitas',
+          'penanggungJawab', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kodeTUK', 'namaTUK', 'jenis', 'alamat', 'kapasitas',
+          'penanggungJawab', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.kodeTUK is string && data.kodeTUK.size() >= 1 && data.kodeTUK.size() <= 64
+        && data.namaTUK is string && data.namaTUK.size() >= 1 && data.namaTUK.size() <= 200
+        && data.jenis in ['Mandiri', 'Sewaktu', 'Tempat Kerja']
+        && data.alamat is string && data.alamat.size() <= 350
+        && data.kapasitas is number && data.kapasitas >= 1 && data.kapasitas <= 5000
+        && data.penanggungJawab is string && data.penanggungJawab.size() <= 150
+        && data.status in ['Aktif', 'Nonaktif']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMasterAsesor(data) {
+      return data.keys().hasAll([
+          'id', 'noReg', 'nama', 'email', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'no', 'lsp', 'noReg', 'nama', 'alamatKtpProvinsi', 'alamatKtpKabKota',
+          'alamatKtp', 'statusTempatTinggal', 'alamatTinggalProvinsi', 'alamatTinggalKabKota',
+          'alamatTinggal', 'phone', 'email', 'nip', 'negara', 'pendidikan', 'pekerjaan',
+          'nomerMet', 'nomerBlanko', 'nomerSertifikat', 'tanggalSertifikatBerlaku',
+          'tanggalSertifikatBerakhir', 'kategori', 'kompetensiTeknisLsp',
+          'kompetensiTeknisJenis', 'kompetensiTeknisKodeSkema', 'kompetensiTeknisSkema',
+          'kompetensiTeknisNoBlanko', 'kompetensiTeknisNoSertifikat',
+          'kompetensiTeknisTanggalBerlaku', 'kompetensiTeknisTanggalBerakhir',
+          'kompetensiTeknisDokumenLampiran', 'bidangKeahlian', 'jumlahAsesiDiuji',
+          'status', 'fotoUrl', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('no' in data) || (data.no is number && data.no >= 0 && data.no <= 100000))
+        && (!('lsp' in data) || (data.lsp is string && data.lsp.size() <= 150))
+        && data.noReg is string && data.noReg.size() >= 1 && data.noReg.size() <= 80
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 150
+        && data.email is string && data.email.size() <= 150
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('alamatKtp' in data) || (data.alamatKtp is string && data.alamatKtp.size() <= 300))
+        && (!('alamatTinggal' in data) || (data.alamatTinggal is string && data.alamatTinggal.size() <= 300))
+        && (!('bidangKeahlian' in data) || (data.bidangKeahlian is string && data.bidangKeahlian.size() <= 220))
+        && (!('jumlahAsesiDiuji' in data) || (data.jumlahAsesiDiuji is number && data.jumlahAsesiDiuji >= 0 && data.jumlahAsesiDiuji <= 100000))
+        && data.status in ['Aktif', 'Cuti']
+        && (!('fotoUrl' in data) || (data.fotoUrl is string && data.fotoUrl.size() <= 150000 && (data.fotoUrl.size() == 0 || data.fotoUrl.matches('^https://.*') || data.fotoUrl.matches('^data:image/(png|jpeg|jpg|webp);base64,.*'))))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicAsesorDirectory(data) {
+      return data.keys().hasAll([
+          'id', 'nama', 'nomerMet', 'status', 'isPublicDirectory',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'no', 'nama', 'nomerMet', 'kategori',
+          'kompetensiTeknisKodeSkema', 'kompetensiTeknisSkema', 'bidangKeahlian',
+          'tanggalSertifikatBerlaku', 'tanggalSertifikatBerakhir',
+          'status', 'fotoUrl', 'isPublicDirectory', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('no' in data) || (data.no is number && data.no >= 0 && data.no <= 100000))
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 150
+        && data.nomerMet is string && data.nomerMet.size() <= 80
+        && (!('kategori' in data) || (data.kategori is string && data.kategori.size() <= 100))
+        && (!('kompetensiTeknisKodeSkema' in data) || (data.kompetensiTeknisKodeSkema is string && data.kompetensiTeknisKodeSkema.size() <= 64))
+        && (!('kompetensiTeknisSkema' in data) || (data.kompetensiTeknisSkema is string && data.kompetensiTeknisSkema.size() <= 220))
+        && (!('bidangKeahlian' in data) || (data.bidangKeahlian is string && data.bidangKeahlian.size() <= 220))
+        && (!('tanggalSertifikatBerlaku' in data) || (data.tanggalSertifikatBerlaku is string && data.tanggalSertifikatBerlaku.size() <= 32))
+        && (!('tanggalSertifikatBerakhir' in data) || (data.tanggalSertifikatBerakhir is string && data.tanggalSertifikatBerakhir.size() <= 32))
+        && data.status in ['Aktif', 'Cuti']
+        && (!('fotoUrl' in data) || (data.fotoUrl is string && data.fotoUrl.size() <= 150000 && (data.fotoUrl.size() == 0 || data.fotoUrl.matches('^https://.*') || data.fotoUrl.matches('^data:image/(png|jpeg|jpg|webp);base64,.*'))))
+        && data.isPublicDirectory == true
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMasterAsesi(data) {
+      return data.keys().hasAll([
+          'id', 'npm', 'nama', 'email', 'skemaId', 'statusAPL01',
+          'statusAPL02', 'statusAsesmen', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'no', 'npm', 'nik', 'nama', 'email', 'phone', 'prodi', 'skemaId',
+          'namaSkema', 'lsp', 'statusAPL01', 'statusVerifikasi', 'statusAPL02',
+          'statusAsesmen', 'asesorPenguji', 'asesorEmail', 'pekerjaan', 'pendidikan',
+          'alamatKtp', 'alamatTinggal', 'tanggalDaftar', 'fotoUrl',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('no' in data) || (data.no is number && data.no >= 0 && data.no <= 100000))
+        && data.npm is string && data.npm.size() >= 1 && data.npm.size() <= 64
+        && (!('nik' in data) || (data.nik is string && data.nik.size() <= 64))
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 150
+        && data.email is string && data.email.size() <= 150
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('prodi' in data) || (data.prodi is string && data.prodi.size() <= 120))
+        && isValidId(data.skemaId)
+        && (!('namaSkema' in data) || (data.namaSkema is string && data.namaSkema.size() <= 220))
+        && data.statusAPL01 in ['Draft', 'Pending', 'Terverifikasi', 'Ditolak']
+        && data.statusAPL02 in ['Belum Asesmen', 'Mandiri Kompeten', 'Terverifikasi']
+        && data.statusAsesmen in ['Belum Diuji', 'Proses Asesmen', 'Kompeten (K)', 'Belum Kompeten (BK)']
+        && (!('asesorPenguji' in data) || (data.asesorPenguji is string && data.asesorPenguji.size() <= 150))
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && (!('fotoUrl' in data) || (data.fotoUrl is string && data.fotoUrl.size() <= 500))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMasterUser(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'username', 'email', 'role', 'autoGenerated',
+          'usernameCustomized', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'name', 'username', 'email', 'role', 'role_id', 'is_active',
+          'id_pendaftaran', 'password', 'asesiId', 'asesorId', 'autoGenerated',
+          'usernameCustomized', 'mustChangePassword', 'status', 'avatar', 'npmNidn',
+          'prodi', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('uid' in data) || (data.uid is string && data.uid.size() <= 128 && (data.uid == '' || data.uid.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 120
+        && data.email is string && data.email.size() <= 150
+        && data.role in ['admin', 'adminTUK', 'asesor', 'asesi', 'pimpinan', 'adminLSP']
+        && (!('role_id' in data) || (data.role_id is number && data.role_id >= 1 && data.role_id <= 5))
+        && (!('is_active' in data) || data.is_active is bool)
+        && (!('id_pendaftaran' in data) || (data.id_pendaftaran is string && data.id_pendaftaran.size() <= 128))
+        && (!('password' in data) || (data.password is string && data.password.size() <= 120))
+        && (!('asesiId' in data) || (data.asesiId is string && data.asesiId.size() <= 128))
+        && (!('asesorId' in data) || (data.asesorId is string && data.asesorId.size() <= 128))
+        && data.autoGenerated is bool
+        && data.usernameCustomized is bool
+        && (!('mustChangePassword' in data) || data.mustChangePassword is bool)
+        && data.status in ['Aktif', 'Nonaktif']
+        && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 150000 && (data.avatar.size() == 0 || data.avatar.matches('^https://.*') || data.avatar.matches('^data:image/(png|jpeg|jpg|webp);base64,.*'))))
+        && (!('npmNidn' in data) || (data.npmNidn is string && data.npmNidn.size() <= 100))
+        && (!('prodi' in data) || (data.prodi is string && data.prodi.size() <= 120))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserEmailIndex(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'email', 'role', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'email', 'role', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmailKey(data.id)
+        && isValidId(data.userId)
+        && isValidEmailKey(data.email)
+        && data.role in ['admin', 'adminTUK', 'asesor', 'asesi', 'pimpinan', 'adminLSP']
+        && data.status in ['Aktif', 'Nonaktif']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJadwalUji(data) {
+      return data.keys().hasAll([
+          'id', 'kodeJadwal', 'namaKegiatan', 'namaSkema', 'tuk', 'tanggalUji',
+          'kuota', 'terdaftar', 'asesorName', 'status', 'autoGenerated',
+          'asesiList', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kodeJadwal', 'namaKegiatan', 'namaSkema', 'lsp', 'tuk',
+          'tanggalUji', 'waktuMulai', 'waktuSelesai', 'sesiKe', 'durasiMenit',
+          'kuota', 'terdaftar', 'asesorName', 'asesorEmail', 'asesorKodeSkema',
+          'asesorSkema', 'status', 'autoGenerated', 'asesiList',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.kodeJadwal is string && data.kodeJadwal.size() >= 1 && data.kodeJadwal.size() <= 64
+        && data.namaKegiatan is string && data.namaKegiatan.size() >= 1 && data.namaKegiatan.size() <= 220
+        && data.namaSkema is string && data.namaSkema.size() <= 220
+        && data.tuk is string && data.tuk.size() <= 200
+        && data.tanggalUji is string && data.tanggalUji.size() <= 32
+        && data.kuota is number && data.kuota >= 1 && data.kuota <= 500
+        && data.terdaftar is number && data.terdaftar >= 0 && data.terdaftar <= 500
+        && data.asesorName is string && data.asesorName.size() <= 150
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && data.status in ['Mendatang', 'Berlangsung', 'Selesai', 'Buka']
+        && data.autoGenerated is bool
+        && data.asesiList is list && data.asesiList.size() <= 100
+        && (data.asesiList.size() == 0 || data.asesiList[0] is map)
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSertifikatRecord(data) {
+      return data.keys().hasAll([
+          'id', 'noSertifikat', 'noRegistrasi', 'namaAsesi', 'namaSkema',
+          'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'noSertifikat', 'noRegistrasi', 'asesiId', 'asesiEmail',
+          'namaAsesi', 'npm', 'skemaId', 'namaSkema', 'tanggalTerbit',
+          'tanggalKadaluarsa', 'qrCodeUrl', 'status', 'ak02DecisionId',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.noSertifikat is string && data.noSertifikat.size() >= 1 && data.noSertifikat.size() <= 100
+        && data.noRegistrasi is string && data.noRegistrasi.size() >= 1 && data.noRegistrasi.size() <= 100
+        && (!('asesiId' in data) || (data.asesiId is string && data.asesiId.size() <= 128))
+        && (!('asesiEmail' in data) || (data.asesiEmail is string && data.asesiEmail.size() <= 150))
+        && data.namaAsesi is string && data.namaAsesi.size() >= 1 && data.namaAsesi.size() <= 150
+        && (!('npm' in data) || (data.npm is string && data.npm.size() <= 64))
+        && (!('skemaId' in data) || (data.skemaId is string && data.skemaId.size() <= 128))
+        && data.namaSkema is string && data.namaSkema.size() <= 220
+        && (!('tanggalTerbit' in data) || (data.tanggalTerbit is string && data.tanggalTerbit.size() <= 32))
+        && (!('tanggalKadaluarsa' in data) || (data.tanggalKadaluarsa is string && data.tanggalKadaluarsa.size() <= 32))
+        && (!('qrCodeUrl' in data) || (data.qrCodeUrl is string && data.qrCodeUrl.size() <= 500))
+        && data.status in ['Aktif', 'Dicabut', 'Proses Cetak']
+        && (!('ak02DecisionId' in data) || (data.ak02DecisionId is string && data.ak02DecisionId.size() <= 128))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSuratTugasAsesor(data) {
+      return data.keys().hasAll([
+          'id_surat_tugas', 'id_jadwal', 'id_asesor', 'nomor_surat', 'tanggal_surat',
+          'nama_asesor', 'nomor_registrasi', 'nama_skema', 'tanggal_asesmen',
+          'waktu_asesmen', 'nama_tuk', 'alamat_tuk', 'dasar_penugasan',
+          'uraian_tugas', 'nama_penandatangan', 'jabatan_penandatangan',
+          'status', 'ownerUid', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'id_surat_tugas', 'id_jadwal', 'id_asesor', 'nomor_surat', 'tanggal_surat',
+          'nama_asesor', 'nomor_registrasi', 'nama_skema', 'tanggal_asesmen',
+          'waktu_asesmen', 'nama_tuk', 'alamat_tuk', 'dasar_penugasan',
+          'uraian_tugas', 'nama_penandatangan', 'jabatan_penandatangan',
+          'status', 'kodeJadwal', 'jumlahPeserta', 'asesorEmail',
+          'ownerUid', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.id_surat_tugas)
+        && isValidId(data.id_jadwal)
+        && isValidId(data.id_asesor)
+        && data.nomor_surat is string && data.nomor_surat.size() >= 1 && data.nomor_surat.size() <= 120
+        && data.tanggal_surat is string && data.tanggal_surat.size() >= 1 && data.tanggal_surat.size() <= 32
+        && data.nama_asesor is string && data.nama_asesor.size() >= 1 && data.nama_asesor.size() <= 150
+        && data.nomor_registrasi is string && data.nomor_registrasi.size() <= 100
+        && data.nama_skema is string && data.nama_skema.size() >= 1 && data.nama_skema.size() <= 220
+        && data.tanggal_asesmen is string && data.tanggal_asesmen.size() >= 1 && data.tanggal_asesmen.size() <= 64
+        && data.waktu_asesmen is string && data.waktu_asesmen.size() <= 64
+        && data.nama_tuk is string && data.nama_tuk.size() >= 1 && data.nama_tuk.size() <= 200
+        && data.alamat_tuk is string && data.alamat_tuk.size() <= 350
+        && data.dasar_penugasan is string && data.dasar_penugasan.size() <= 1000
+        && data.uraian_tugas is string && data.uraian_tugas.size() <= 3000
+        && data.nama_penandatangan is string && data.nama_penandatangan.size() >= 1 && data.nama_penandatangan.size() <= 150
+        && data.jabatan_penandatangan is string && data.jabatan_penandatangan.size() >= 1 && data.jabatan_penandatangan.size() <= 200
+        && data.status in ['Draft', 'Diterbitkan']
+        && (!('kodeJadwal' in data) || (data.kodeJadwal is string && data.kodeJadwal.size() <= 64))
+        && (!('jumlahPeserta' in data) || (data.jumlahPeserta is number && data.jumlahPeserta >= 0 && data.jumlahPeserta <= 500))
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && isValidId(data.ownerUid)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAppSetting(data) {
+      return data.keys().hasAll([
+          'id', 'settingType', 'isPublicConfig', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'settingType', 'isPublicConfig', 'namaLembaga', 'noLisensiBnsp',
+          'alamatSekretariat', 'ketuaLspNama', 'ketuaLspJabatan', 'ketuaLspSambutan',
+          'permissions', 'seededBy', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.settingType in ['lsp_profile', 'role_permissions', 'seed_meta']
+        && data.isPublicConfig is bool
+        && (!('namaLembaga' in data) || (data.namaLembaga is string && data.namaLembaga.size() <= 200))
+        && (!('noLisensiBnsp' in data) || (data.noLisensiBnsp is string && data.noLisensiBnsp.size() <= 100))
+        && (!('alamatSekretariat' in data) || (data.alamatSekretariat is string && data.alamatSekretariat.size() <= 400))
+        && (!('ketuaLspNama' in data) || (data.ketuaLspNama is string && data.ketuaLspNama.size() <= 150))
+        && (!('ketuaLspJabatan' in data) || (data.ketuaLspJabatan is string && data.ketuaLspJabatan.size() <= 150))
+        && (!('ketuaLspSambutan' in data) || (data.ketuaLspSambutan is string && data.ketuaLspSambutan.size() <= 1200))
+        && (!('permissions' in data) || data.permissions is map)
+        && (!('seededBy' in data) || (data.seededBy is string && data.seededBy.size() <= 128))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApl01Submission(data) {
+      return data.keys().hasAll([
+          'id', 'noPermohonan', 'asesiId', 'namaLengkap', 'email', 'skemaId',
+          'dokumenPersyaratan', 'fileUrls', 'filePreviews', 'dokumenTambahan',
+          'statusVerifikasi', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'noPermohonan', 'asesiId', 'namaLengkap', 'npmNik', 'tempatTglLahir',
+          'jenisKelamin', 'kebangsaan', 'alamatRumah', 'kodePos', 'noHp', 'email',
+          'kualifikasiPendidikan', 'namaInstansi', 'jabatan', 'telpRumah', 'telpKantor',
+          'alamatKantor', 'kodePosKantor', 'faxKantor', 'emailKantor', 'skemaId',
+          'namaSkema', 'tujuanAsesmen', 'dokumenPersyaratan', 'fileUrls', 'filePreviews',
+          'dokumenTambahan', 'validasiDokumen', 'validasiDokumenTambahan',
+          'diteruskanKeAsesor', 'asesorTujuanId', 'asesorTujuanNama', 'asesorEmail',
+          'tanggalValidasiAdmin', 'tanggalDiteruskan', 'validatedBy',
+          'rekomendasiAsesor', 'catatanRekomendasiAsesor', 'tandaTanganAsesor',
+          'tanggalReviewAsesor', 'direviewOlehAsesor', 'lanjutKeApl02',
+          'tandaTanganAsesi', 'statusVerifikasi', 'catatanVerifikator',
+          'tanggalPermohonan', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.noPermohonan is string && data.noPermohonan.size() >= 1 && data.noPermohonan.size() <= 120
+        && isValidId(data.asesiId)
+        && data.namaLengkap is string && data.namaLengkap.size() >= 1 && data.namaLengkap.size() <= 150
+        && data.email is string && data.email.size() <= 150
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && isValidId(data.skemaId)
+        && data.dokumenPersyaratan is map
+        && data.fileUrls is map
+        && data.filePreviews is map
+        && data.dokumenTambahan is list && data.dokumenTambahan.size() <= 15
+        && (data.dokumenTambahan.size() == 0 || data.dokumenTambahan[0] is map)
+        && (!('validasiDokumen' in data) || data.validasiDokumen is map)
+        && (!('validasiDokumenTambahan' in data) || data.validasiDokumenTambahan is map)
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && (!('tandaTanganAsesi' in data) || (data.tandaTanganAsesi is string && data.tandaTanganAsesi.size() <= 65000))
+        && data.statusVerifikasi in ['Pending', 'Diterima', 'Ditolak']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApl02Submission(data) {
+      return data.keys().hasAll([
+          'id', 'apl01Id', 'asesiId', 'namaAsesi', 'skemaId',
+          'assessments', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'apl01Id', 'asesiId', 'namaAsesi', 'asesiEmail', 'skemaId',
+          'namaSkema', 'asesorNama', 'asesorEmail', 'assessments',
+          'tandaTanganAsesi', 'status', 'tanggalSubmit',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.apl01Id)
+        && isValidId(data.asesiId)
+        && data.namaAsesi is string && data.namaAsesi.size() >= 1 && data.namaAsesi.size() <= 150
+        && (!('asesiEmail' in data) || (data.asesiEmail is string && data.asesiEmail.size() <= 150))
+        && isValidId(data.skemaId)
+        && (!('namaSkema' in data) || (data.namaSkema is string && data.namaSkema.size() <= 220))
+        && (!('asesorNama' in data) || (data.asesorNama is string && data.asesorNama.size() <= 150))
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && data.assessments is map
+        && (!('tandaTanganAsesi' in data) || (data.tandaTanganAsesi is string && data.tandaTanganAsesi.size() <= 65000))
+        && data.status in ['Draft', 'Dikirim ke Asesor', 'Terverifikasi']
+        && (!('tanggalSubmit' in data) || (data.tanggalSubmit is string && data.tanggalSubmit.size() <= 32))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAk01Agreement(data) {
+      return data.keys().hasAll([
+          'id', 'asesiId', 'judulSkema', 'namaAsesor', 'namaAsesi',
+          'buktiYangAkanDikumpulkan', 'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'asesiId', 'apl01Id', 'skemaId', 'kodeSkema', 'judulSkema',
+          'namaTuk', 'jenisTuk', 'namaAsesor', 'asesorEmail', 'namaAsesi',
+          'asesiEmail', 'buktiYangAkanDikumpulkan', 'buktiLainnya', 'hariTanggal',
+          'waktu', 'tempatTUK', 'pernyataanAsesiDisetujui', 'pernyataanAsesorDisetujui',
+          'tandaTanganAsesi', 'tanggalTandaTanganAsesi', 'tandaTanganAsesor',
+          'tanggalTandaTanganAsesor', 'catatanTambahan', 'status',
+          'ownerUid', 'asesiUid', 'asesorUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.asesiId)
+        && data.judulSkema is string && data.judulSkema.size() >= 1 && data.judulSkema.size() <= 220
+        && data.namaAsesor is string && data.namaAsesor.size() >= 1 && data.namaAsesor.size() <= 150
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && data.namaAsesi is string && data.namaAsesi.size() >= 1 && data.namaAsesi.size() <= 150
+        && (!('asesiEmail' in data) || (data.asesiEmail is string && data.asesiEmail.size() <= 150))
+        && data.buktiYangAkanDikumpulkan is list && data.buktiYangAkanDikumpulkan.size() <= 20
+        && (data.buktiYangAkanDikumpulkan.size() == 0 || data.buktiYangAkanDikumpulkan[0] is string)
+        && (!('tandaTanganAsesi' in data) || (data.tandaTanganAsesi is string && data.tandaTanganAsesi.size() <= 65000))
+        && (!('tandaTanganAsesor' in data) || (data.tandaTanganAsesor is string && data.tandaTanganAsesor.size() <= 65000))
+        && data.status in ['Draft', 'Ditandatangani Asesi', 'Ditandatangani Asesor', 'Tersertifikasi']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMapa01Plan(data) {
+      return data.keys().hasAll([
+          'id', 'asesiName', 'asesorName', 'metodeAsesmen', 'perangkatAsesmen',
+          'status', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'asesiId', 'apl01Id', 'skemaId', 'kodeSkema', 'asesiName',
+          'asesiEmail', 'asesorName', 'asesorEmail', 'skemaName', 'pendekatanAsesmen',
+          'metodeAsesmen', 'perangkatAsesmen', 'tujuanAsesmen', 'lokasiAsesmen',
+          'tanggalAsesmen', 'catatanAsesor', 'status', 'lingkunganAsesmen',
+          'peluangBukti', 'hubunganStandar', 'pelaksanaAsesmen', 'konfirmasiRelevan',
+          'standarIndustri', 'modifikasiDetail', 'penyusunNama', 'penyusunMet',
+          'validatorNama', 'validatorMet', 'tanggalDisusun',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && (!('asesiEmail' in data) || (data.asesiEmail is string && data.asesiEmail.size() <= 150))
+        && data.asesorName is string && data.asesorName.size() >= 1 && data.asesorName.size() <= 150
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && data.metodeAsesmen is list && data.metodeAsesmen.size() <= 20
+        && (data.metodeAsesmen.size() == 0 || data.metodeAsesmen[0] is string)
+        && data.perangkatAsesmen is list && data.perangkatAsesmen.size() <= 20
+        && (data.perangkatAsesmen.size() == 0 || data.perangkatAsesmen[0] is string)
+        && (!('hubunganStandar' in data) || (data.hubunganStandar is list && data.hubunganStandar.size() <= 15 && (data.hubunganStandar.size() == 0 || data.hubunganStandar[0] is string)))
+        && (!('pelaksanaAsesmen' in data) || (data.pelaksanaAsesmen is list && data.pelaksanaAsesmen.size() <= 15 && (data.pelaksanaAsesmen.size() == 0 || data.pelaksanaAsesmen[0] is string)))
+        && (!('konfirmasiRelevan' in data) || (data.konfirmasiRelevan is list && data.konfirmasiRelevan.size() <= 15 && (data.konfirmasiRelevan.size() == 0 || data.konfirmasiRelevan[0] is string)))
+        && (!('standarIndustri' in data) || (data.standarIndustri is list && data.standarIndustri.size() <= 15 && (data.standarIndustri.size() == 0 || data.standarIndustri[0] is string)))
+        && (!('modifikasiDetail' in data) || data.modifikasiDetail is map)
+        && data.status in ['Draft', 'Disetujui']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMapa02Map(data) {
+      return data.keys().hasAll([
+          'id', 'skemaName', 'units', 'rekomendasi', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'skemaId', 'asesiId', 'asesiName', 'asesiEmail', 'asesorName',
+          'asesorEmail', 'skemaName', 'kelompokKerja', 'units', 'rekomendasi',
+          'catatan', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && (!('asesiEmail' in data) || (data.asesiEmail is string && data.asesiEmail.size() <= 150))
+        && (!('asesorEmail' in data) || (data.asesorEmail is string && data.asesorEmail.size() <= 150))
+        && data.skemaName is string && data.skemaName.size() >= 1 && data.skemaName.size() <= 220
+        && data.units is list && data.units.size() <= 40
+        && (data.units.size() == 0 || data.units[0] is map)
+        && data.rekomendasi in ['K', 'BK']
+        && (!('catatan' in data) || (data.catatan is string && data.catatan.size() <= 2000))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCbtAttempt(data) {
+      return data.keys().hasAll([
+          'id', 'schemeId', 'namaSkema', 'asesiUid', 'asesiName', 'answers',
+          'correctCount', 'totalQuestions', 'score', 'passingGrade', 'passed',
+          'cheatWarningCount', 'webcamActive', 'status', 'submittedAtStr',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'schemeId', 'kodeSkema', 'namaSkema', 'asesiUid', 'asesiEmail',
+          'asesiName', 'npmNidn', 'answers', 'correctCount', 'totalQuestions',
+          'score', 'passingGrade', 'passed', 'cheatWarningCount', 'webcamActive',
+          'status', 'submittedAtStr', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.schemeId)
+        && data.namaSkema is string && data.namaSkema.size() >= 1 && data.namaSkema.size() <= 220
+        && isValidId(data.asesiUid)
+        && data.asesiName is string && data.asesiName.size() >= 1 && data.asesiName.size() <= 150
+        && data.answers is map
+        && data.correctCount is number && data.correctCount >= 0 && data.correctCount <= 200
+        && data.totalQuestions is number && data.totalQuestions >= 0 && data.totalQuestions <= 200
+        && data.score is number && data.score >= 0 && data.score <= 100
+        && data.passingGrade is number && data.passingGrade >= 0 && data.passingGrade <= 100
+        && data.passed is bool
+        && data.cheatWarningCount is number && data.cheatWarningCount >= 0 && data.cheatWarningCount <= 100
+        && data.webcamActive is bool
+        && data.status in ['Sedang Mengerjakan', 'Selesai']
+        && data.submittedAtStr is string && data.submittedAtStr.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTION MATCH RULES ====================
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /master_skema/{skemaId} {
+      allow get: if isSignedIn() && isValidId(skemaId) && (
+        existing().status == 'Aktif' || existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'Aktif' || resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(skemaId)
+        && isValidMasterSkema(incoming())
+        && incoming().id == skemaId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isStaffEditor();
+      allow update: if isSignedIn()
+        && isValidId(skemaId)
+        && isValidMasterSkema(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isStaffEditor()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeSkema', 'namaSkema', 'kategori', 'level', 'jumlahUnit', 'biaya',
+          'status', 'deskripsi', 'persyaratan', 'kelompokKerjaList',
+          'unitKompetensiList', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(skemaId) && isAdmin();
+    }
+
+    match /master_muk/{mukId} {
+      allow get: if isSignedIn() && isValidId(mukId) && (
+        existing().status == 'Aktif' || existing().ownerUid == request.auth.uid || isAssessorOrStaff()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'Aktif' || resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(mukId)
+        && isValidMasterMuk(incoming())
+        && incoming().id == mukId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAssessorOrStaff();
+      allow update: if isSignedIn()
+        && isValidId(mukId)
+        && isValidMasterMuk(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().ownerUid == request.auth.uid || isAssessorOrStaff())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'skemaId', 'kodeMuk', 'namaMuk', 'versi', 'penyusun', 'status',
+          'catatan', 'updatedAtStr', 'instruments', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(mukId) && isAdmin();
+    }
+
+    match /master_tuk/{tukId} {
+      allow get: if isSignedIn() && isValidId(tukId) && (
+        existing().status == 'Aktif' || existing().ownerUid == request.auth.uid || isStaffEditor()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'Aktif' || resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(tukId)
+        && isValidMasterTuk(incoming())
+        && incoming().id == tukId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isStaffEditor();
+      allow update: if isSignedIn()
+        && isValidId(tukId)
+        && isValidMasterTuk(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isStaffEditor()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeTUK', 'namaTUK', 'jenis', 'alamat', 'kapasitas',
+          'penanggungJawab', 'status', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(tukId) && isStaffEditor();
+    }
+
+    match /master_asesor/{asesorId} {
+      allow get: if isSignedIn() && isValidId(asesorId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().email != '' && existing().email == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.email != '' && resource.data.email == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(asesorId)
+        && isValidMasterAsesor(incoming())
+        && incoming().id == asesorId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(asesorId)
+        && isValidMasterAsesor(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().email != '' && existing().email == request.auth.token.email && incoming().status == existing().status)
+        );
+      allow delete: if isSignedIn() && isValidId(asesorId) && isAdmin();
+    }
+
+    match /public_asesor_directory/{asesorId} {
+      allow get: if isValidId(asesorId) && (
+        (existing().isPublicDirectory == true && existing().status in ['Aktif', 'Cuti']) ||
+        (isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin()))
+      );
+      allow list: if (
+        resource.data.isPublicDirectory == true && resource.data.status in ['Aktif', 'Cuti']
+      ) || (
+        isSignedIn() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin())
+      );
+      allow create: if isSignedIn()
+        && isValidId(asesorId)
+        && isValidPublicAsesorDirectory(incoming())
+        && incoming().id == asesorId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(asesorId)
+        && isValidPublicAsesorDirectory(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isAssessorOrStaff() &&
+            exists(/databases/$(database)/documents/master_asesor/$(asesorId)) &&
+            get(/databases/$(database)/documents/master_asesor/$(asesorId)).data.email == request.auth.token.email &&
+            incoming().status == existing().status
+          )
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'no', 'nama', 'nomerMet', 'kategori', 'kompetensiTeknisKodeSkema',
+          'kompetensiTeknisSkema', 'bidangKeahlian', 'tanggalSertifikatBerlaku',
+          'tanggalSertifikatBerakhir', 'status', 'fotoUrl', 'isPublicDirectory',
+          'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(asesorId) && isAdmin();
+    }
+
+    match /master_asesi/{asesiId} {
+      allow get: if isSignedIn() && isValidId(asesiId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().email != '' && existing().email == request.auth.token.email) ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.email != '' && resource.data.email == request.auth.token.email) ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(asesiId)
+        && isValidMasterAsesi(incoming())
+        && incoming().id == asesiId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isStaffEditor() ||
+          (incoming().email == request.auth.token.email && incoming().statusAPL01 in ['Draft', 'Pending'] && incoming().statusAsesmen == 'Belum Diuji')
+        );
+      allow update: if isSignedIn()
+        && isValidId(asesiId)
+        && isValidMasterAsesi(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaffEditor() ||
+          (
+            existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'statusAPL01', 'statusVerifikasi', 'statusAPL02', 'statusAsesmen', 'updatedAt'
+            ])
+          ) ||
+          (
+            (existing().ownerUid == request.auth.uid || (existing().email != '' && existing().email == request.auth.token.email))
+            && incoming().statusAsesmen == existing().statusAsesmen
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'nama', 'phone', 'prodi', 'pekerjaan', 'pendidikan', 'alamatKtp',
+              'alamatTinggal', 'fotoUrl', 'statusAPL01', 'statusVerifikasi',
+              'statusAPL02', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(asesiId) && isStaffEditor();
+    }
+
+    match /master_users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        userId == request.auth.uid ||
+        existing().uid == request.auth.uid ||
+        existing().ownerUid == request.auth.uid ||
+        (existing().email != '' && existing().email == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.email != '' && resource.data.email == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidMasterUser(incoming())
+        && incoming().id == userId
+        && incoming().ownerUid == request.auth.uid
+        && (!('password' in incoming()) || incoming().password == '')
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidMasterUser(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && (!('password' in incoming()) || incoming().password == '')
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            (userId == request.auth.uid || existing().uid == request.auth.uid || (existing().email != '' && existing().email == request.auth.token.email))
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().email == existing().email
+            && incoming().username == existing().username
+            && (!('uid' in incoming()) || incoming().uid == existing().uid || ((!('uid' in existing()) || existing().uid == '') && incoming().uid == request.auth.uid))
+            && (!('mustChangePassword' in incoming()) || incoming().mustChangePassword == false || (('mustChangePassword' in existing()) && incoming().mustChangePassword == existing().mustChangePassword))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'avatar', 'npmNidn', 'prodi', 'uid', 'mustChangePassword', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    match /user_email_index/{emailKey} {
+      allow get: if isSignedIn() && isValidEmailKey(emailKey) && (
+        request.auth.token.email == emailKey || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.email == request.auth.token.email || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidEmailKey(emailKey)
+        && isValidUserEmailIndex(incoming())
+        && incoming().id == emailKey
+        && incoming().email == emailKey
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidEmailKey(emailKey)
+        && isValidUserEmailIndex(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'userId', 'role', 'status', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidEmailKey(emailKey) && isAdmin();
+    }
+
+    match /jadwal_uji/{jadwalId} {
+      allow get: if isSignedIn() && isValidId(jadwalId) && (
+        existing().status in ['Mendatang', 'Berlangsung', 'Selesai', 'Buka'] ||
+        existing().ownerUid == request.auth.uid ||
+        isAssessorOrStaff()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status in ['Mendatang', 'Berlangsung', 'Selesai', 'Buka'] ||
+        resource.data.ownerUid == request.auth.uid ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(jadwalId)
+        && isValidJadwalUji(incoming())
+        && incoming().id == jadwalId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isStaffEditor();
+      allow update: if isSignedIn()
+        && isValidId(jadwalId)
+        && isValidJadwalUji(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaffEditor() ||
+          (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeJadwal', 'namaKegiatan', 'namaSkema', 'lsp', 'tuk', 'tanggalUji',
+          'waktuMulai', 'waktuSelesai', 'sesiKe', 'durasiMenit', 'kuota',
+          'terdaftar', 'asesorName', 'asesorEmail', 'asesorKodeSkema',
+          'asesorSkema', 'status', 'autoGenerated', 'asesiList', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(jadwalId) && isStaffEditor();
+    }
+
+    match /sertifikat_records/{sertifikatId} {
+      allow get: if isSignedIn() && isValidId(sertifikatId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(sertifikatId)
+        && isValidSertifikatRecord(incoming())
+        && incoming().id == sertifikatId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isStaffEditor();
+      allow update: if isSignedIn()
+        && isValidId(sertifikatId)
+        && isValidSertifikatRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isStaffEditor()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'noSertifikat', 'noRegistrasi', 'asesiId', 'asesiEmail', 'namaAsesi',
+          'npm', 'skemaId', 'namaSkema', 'tanggalTerbit', 'tanggalKadaluarsa',
+          'qrCodeUrl', 'status', 'ak02DecisionId', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(sertifikatId) && isAdmin();
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId) && (
+        existing().isPublicConfig == true || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.isPublicConfig == true || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(settingId)
+        && isValidAppSetting(incoming())
+        && incoming().id == settingId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(settingId)
+        && isValidAppSetting(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'settingType', 'isPublicConfig', 'namaLembaga', 'noLisensiBnsp',
+          'alamatSekretariat', 'ketuaLspNama', 'ketuaLspJabatan', 'ketuaLspSambutan',
+          'permissions', 'seededBy', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(settingId) && isAdmin();
+    }
+
+    match /apl01_submissions/{submissionId} {
+      allow get: if isSignedIn() && isValidId(submissionId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().email != '' && existing().email == request.auth.token.email) ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.email != '' && resource.data.email == request.auth.token.email) ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidApl01Submission(incoming())
+        && incoming().id == submissionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().statusVerifikasi == 'Pending' && incoming().diteruskanKeAsesor == false && incoming().lanjutKeApl02 == false)
+        );
+      allow update: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidApl01Submission(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'rekomendasiAsesor', 'catatanRekomendasiAsesor', 'tandaTanganAsesor',
+              'tanggalReviewAsesor', 'direviewOlehAsesor', 'lanjutKeApl02',
+              'statusVerifikasi', 'updatedAt'
+            ])
+          ) ||
+          (
+            (existing().ownerUid == request.auth.uid || (existing().email != '' && existing().email == request.auth.token.email))
+            && existing().statusVerifikasi != 'Diterima'
+            && incoming().statusVerifikasi == existing().statusVerifikasi
+            && incoming().diteruskanKeAsesor == existing().diteruskanKeAsesor
+            && incoming().lanjutKeApl02 == existing().lanjutKeApl02
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'noPermohonan', 'asesiId', 'namaLengkap', 'npmNik', 'tempatTglLahir',
+              'jenisKelamin', 'kebangsaan', 'alamatRumah', 'kodePos', 'noHp', 'email',
+              'kualifikasiPendidikan', 'namaInstansi', 'jabatan', 'telpRumah', 'telpKantor',
+              'alamatKantor', 'kodePosKantor', 'faxKantor', 'emailKantor', 'skemaId',
+              'namaSkema', 'tujuanAsesmen', 'dokumenPersyaratan', 'fileUrls',
+              'filePreviews', 'dokumenTambahan', 'tandaTanganAsesi', 'tanggalPermohonan',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(submissionId) && (
+        isAdmin() || (existing().ownerUid == request.auth.uid && existing().statusVerifikasi == 'Pending')
+      );
+    }
+
+    match /apl02_submissions/{submissionId} {
+      allow get: if isSignedIn() && isValidId(submissionId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidApl02Submission(incoming())
+        && incoming().id == submissionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidApl02Submission(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+          (
+            (existing().ownerUid == request.auth.uid || (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email))
+            && existing().status != 'Terverifikasi'
+            && incoming().status in ['Draft', 'Dikirim ke Asesor']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'apl01Id', 'asesiId', 'namaAsesi', 'asesiEmail', 'skemaId',
+              'namaSkema', 'asesorNama', 'asesorEmail', 'assessments',
+              'tandaTanganAsesi', 'status', 'tanggalSubmit', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(submissionId) && (
+        isAdmin() || (existing().ownerUid == request.auth.uid && existing().status == 'Draft')
+      );
+    }
+
+    match /ak01_agreements/{agreementId} {
+      allow get: if isSignedIn() && isValidId(agreementId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(agreementId)
+        && isValidAk01Agreement(incoming())
+        && incoming().id == agreementId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(agreementId)
+        && isValidAk01Agreement(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+          (
+            existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'pernyataanAsesiDisetujui', 'tandaTanganAsesi',
+              'tanggalTandaTanganAsesi', 'status', 'asesiUid', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(agreementId) && (
+        isAdmin() || (existing().ownerUid == request.auth.uid && existing().status == 'Draft')
+      );
+    }
+
+    match /mapa01_plans/{planId} {
+      allow get: if isSignedIn() && isValidId(planId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(planId)
+        && isValidMapa01Plan(incoming())
+        && incoming().id == planId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(planId)
+        && isValidMapa01Plan(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email)
+        );
+      allow delete: if isSignedIn() && isValidId(planId) && (
+        isAdmin() || existing().ownerUid == request.auth.uid
+      );
+    }
+
+    match /mapa02_maps/{mapId} {
+      allow get: if isSignedIn() && isValidId(mapId) && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(mapId)
+        && isValidMapa02Map(incoming())
+        && incoming().id == mapId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(mapId)
+        && isValidMapa02Map(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email)
+        );
+      allow delete: if isSignedIn() && isValidId(mapId) && (
+        isAdmin() || existing().ownerUid == request.auth.uid
+      );
+    }
+
+    match /cbt_attempts/{attemptId} {
+      allow get: if isSignedIn() && isValidId(attemptId) && (
+        existing().asesiUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.asesiUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(attemptId)
+        && isValidCbtAttempt(incoming())
+        && incoming().id == attemptId
+        && incoming().asesiUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(attemptId)
+        && isValidCbtAttempt(incoming())
+        && incoming().id == existing().id
+        && incoming().asesiUid == existing().asesiUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().asesiUid == request.auth.uid
+            && existing().status == 'Sedang Mengerjakan'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'answers', 'correctCount', 'totalQuestions', 'score', 'passingGrade',
+              'passed', 'cheatWarningCount', 'webcamActive', 'status',
+              'submittedAtStr', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(attemptId) && (
+        existing().asesiUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    // ==================== EXISTING IA & AK COLLECTIONS ====================
+
+    match /ia01_observations/{observationId} {
+      allow get: if isSignedIn() && isValidId(observationId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(observationId)
+        && isValidIA01Observation(incoming())
+        && incoming().id == observationId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(observationId)
+        && isValidIA01Observation(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerUid == request.auth.uid && existing().rekomendasi == 'Proses')
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeSkema', 'namaSkema', 'asesiName', 'asesorName', 'tuk', 'tanggalAsesmen',
+          'rekomendasi', 'umpanBalik', 'totalKuk', 'kompetenCount', 'belumKompetenCount',
+          'observasiItems', 'tandaTanganAsesor', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(observationId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /ia02_tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) && (
+        existing().ownerUid == request.auth.uid ||
+        existing().asesiUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.asesiUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(taskId)
+        && isValidIA02Task(incoming())
+        && incoming().id == taskId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status in ['Draft', 'Diterbitkan ke Asesi']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(taskId)
+        && isValidIA02Task(incoming())
+        && incoming().id == existing().id
+        && incoming().asesiId == existing().asesiId
+        && incoming().skemaId == existing().skemaId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && existing().status != 'Selesai Dinilai'
+            && incoming().asesiUid == existing().asesiUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'asesiEmail', 'asesiName', 'asesorName', 'kodeSkema', 'namaSkema',
+              'mukId', 'kodeMuk', 'namaMuk', 'kodeInstrumen', 'namaInstrumen',
+              'tuk', 'tanggalAsesmen', 'durasiMenit', 'judulTugas', 'petunjukUmum',
+              'skenarioTugas', 'perlengkapanList', 'unitKukItems', 'rekomendasi',
+              'umpanBalikAsesor', 'tandaTanganAsesor', 'tanggalObservasiAsesor',
+              'totalKuk', 'kompetenCount', 'belumKompetenCount', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status in ['Diterbitkan ke Asesi', 'Dikerjakan Asesi']
+            && (
+              existing().asesiUid == request.auth.uid ||
+              (existing().asesiUid == '' && (
+                (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+                existing().ownerUid == request.auth.uid
+              ))
+            )
+            && incoming().asesiUid == request.auth.uid
+            && incoming().status == 'Dikerjakan Asesi'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'asesiUid', 'pelaksanaanCatatan', 'buktiKompetensiList',
+              'tanggalPelaksanaanAsesi', 'waktuMulaiAsesi', 'waktuSelesaiAsesi',
+              'pernyataanAsesiDisetujui', 'tandaTanganAsesi', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(taskId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /ia03_assessments/{assessmentId} {
+      allow get: if isSignedIn() && isValidId(assessmentId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(assessmentId)
+        && isValidIA03Assessment(incoming())
+        && incoming().id == assessmentId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(assessmentId)
+        && isValidIA03Assessment(incoming())
+        && incoming().id == existing().id
+        && incoming().asesiId == existing().asesiId
+        && incoming().skemaId == existing().skemaId
+        && incoming().jadwalId == existing().jadwalId
+        && incoming().unitId == existing().unitId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerUid == request.auth.uid && existing().rekomendasi == 'Proses')
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kodeSkema', 'namaSkema', 'kodeJadwal', 'namaJadwal', 'tanggalJadwal',
+          'tuk', 'kodeUnit', 'judulUnit', 'kodeMuk', 'kodeInstrumen', 'asesiName',
+          'asesorName', 'tanggalTanyaJawab', 'pertanyaanItems', 'totalPertanyaan',
+          'terjawabCount', 'kompetenCount', 'belumKompetenCount', 'catatanUmumAsesor',
+          'umpanBalik', 'rekomendasi', 'tandaTanganAsesor', 'tandaTanganAsesi', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(assessmentId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /ia05_question_bank/{questionId} {
+      allow get: if isSignedIn() && isValidId(questionId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(questionId)
+        && isValidIA05BankQuestion(incoming())
+        && incoming().id == questionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(questionId)
+        && isValidIA05BankQuestion(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'skemaId', 'kodeSkema', 'namaSkema', 'unitId', 'kodeUnit', 'judulUnit',
+          'elemenId', 'kodeElemen', 'kukId', 'kodeKuk', 'deskripsiKuk', 'kodeMuk',
+          'tipe', 'pertanyaan', 'opsiList', 'kunciJawaban', 'rubrikUraian',
+          'bobot', 'tingkatKesulitan', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(questionId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /ia05_exams/{examId} {
+      allow get: if isSignedIn() && isValidId(examId) && (
+        existing().status == 'Diterbitkan' ||
+        existing().ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'Diterbitkan' ||
+        resource.data.ownerUid == request.auth.uid ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(examId)
+        && isValidIA05ExamPackage(incoming())
+        && incoming().id == examId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(examId)
+        && isValidIA05ExamPackage(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'skemaId', 'kodeSkema', 'namaSkema', 'kodeMuk', 'kodeInstrumen',
+          'jadwalId', 'kodeJadwal', 'namaJadwal', 'tuk', 'asesorName', 'judulUjian',
+          'petunjukUjian', 'durasiMenit', 'passingGrade', 'acakSoal', 'status',
+          'questions', 'totalSoal', 'totalBobot', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(examId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /ia05_exam_keys/{examId} {
+      allow get: if isSignedIn() && isValidId(examId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(examId)
+        && isValidIA05ExamKeyBundle(incoming())
+        && incoming().id == examId
+        && incoming().examId == examId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/ia05_exams/$(examId))
+        && get(/databases/$(database)/documents/ia05_exams/$(examId)).data.ownerUid == request.auth.uid;
+      allow update: if isSignedIn()
+        && isValidId(examId)
+        && isValidIA05ExamKeyBundle(incoming())
+        && incoming().id == existing().id
+        && incoming().examId == existing().examId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['keys', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(examId) && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /ia05_attempts/{attemptId} {
+      allow get: if isSignedIn() && isValidId(attemptId) && (
+        existing().asesiUid == request.auth.uid ||
+        existing().examOwnerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.asesiUid == request.auth.uid ||
+        resource.data.examOwnerUid == request.auth.uid ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(attemptId)
+        && isValidIA05ExamAttempt(incoming())
+        && incoming().id == attemptId
+        && incoming().asesiUid == request.auth.uid
+        && incoming().status == 'Sedang Mengerjakan'
+        && incoming().rekomendasi == 'Proses'
+        && incoming().skorObjektif == 0
+        && incoming().skorUraian == 0
+        && incoming().skorTotal == 0
+        && incoming().nilaiPersen == 0
+        && incoming().startedAt == request.time
+        && incoming().lastSavedAt == request.time
+        && incoming().submittedAt == request.time
+        && incoming().gradedAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/ia05_exams/$(incoming().examId))
+        && get(/databases/$(database)/documents/ia05_exams/$(incoming().examId)).data.status == 'Diterbitkan'
+        && incoming().durasiMenit == get(/databases/$(database)/documents/ia05_exams/$(incoming().examId)).data.durasiMenit
+        && incoming().examOwnerUid == get(/databases/$(database)/documents/ia05_exams/$(incoming().examId)).data.ownerUid;
+      allow update: if isSignedIn()
+        && isValidId(attemptId)
+        && isValidIA05ExamAttempt(incoming())
+        && incoming().id == existing().id
+        && incoming().examId == existing().examId
+        && incoming().examOwnerUid == existing().examOwnerUid
+        && incoming().asesiUid == existing().asesiUid
+        && incoming().asesiId == existing().asesiId
+        && incoming().skemaId == existing().skemaId
+        && incoming().durasiMenit == existing().durasiMenit
+        && incoming().startedAt == existing().startedAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().asesiUid == request.auth.uid
+            && existing().status == 'Sedang Mengerjakan'
+            && request.time <= existing().startedAt + duration.value(existing().durasiMenit * 60 + 120, 's')
+            && incoming().status in ['Sedang Mengerjakan', 'Terkirim']
+            && incoming().rekomendasi == existing().rekomendasi
+            && incoming().skorObjektif == existing().skorObjektif
+            && incoming().skorUraian == existing().skorUraian
+            && incoming().skorTotal == existing().skorTotal
+            && incoming().nilaiPersen == existing().nilaiPersen
+            && incoming().lastSavedAt == request.time
+            && (incoming().status == 'Sedang Mengerjakan' ? incoming().submittedAt == existing().submittedAt : incoming().submittedAt == request.time)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'answers', 'lastSavedAt', 'submittedAt', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().examOwnerUid == request.auth.uid
+            && existing().rekomendasi == 'Proses'
+            && incoming().status in ['Terkirim', 'Menunggu Koreksi Uraian', 'Selesai Dinilai']
+            && incoming().gradedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'answers', 'skorObjektif', 'skorUraian', 'skorTotal', 'nilaiPersen',
+              'rekomendasi', 'umpanBalikAsesor', 'tandaTanganAsesor', 'status',
+              'gradedAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(attemptId) && (
+        existing().examOwnerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /ak03_feedbacks/{feedbackId} {
+      allow get: if isSignedIn() && isValidId(feedbackId) && (
+        existing().asesiUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        existing().asesorUid == request.auth.uid ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.asesiUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        resource.data.asesorUid == request.auth.uid ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(feedbackId)
+        && isValidAK03Feedback(incoming())
+        && incoming().id == feedbackId
+        && incoming().asesiUid == request.auth.uid
+        && incoming().asesorUid == ''
+        && incoming().status in ['Draft', 'Dikirim Asesi']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(feedbackId)
+        && isValidAK03Feedback(incoming())
+        && incoming().id == existing().id
+        && incoming().asesiId == existing().asesiId
+        && incoming().asesiUid == existing().asesiUid
+        && incoming().skemaId == existing().skemaId
+        && incoming().jadwalId == existing().jadwalId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            (
+              existing().asesiUid == request.auth.uid ||
+              (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email)
+            )
+            && existing().status == 'Draft'
+            && incoming().status in ['Draft', 'Dikirim Asesi']
+            && incoming().asesorUid == existing().asesorUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'asesiEmail', 'asesiName', 'asesorId', 'asesorEmail', 'asesorName',
+              'kodeSkema', 'namaSkema', 'kodeJadwal', 'namaJadwal', 'tuk', 'tanggalAsesmen',
+              'komponenItems', 'yaCount', 'tidakCount', 'ratingKepuasan',
+              'catatanTambahanAsesi', 'tandaTanganAsesi', 'tanggalTandaTanganAsesi',
+              'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'Dikirim Asesi'
+            && (
+              existing().asesorUid == request.auth.uid ||
+              (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email)
+            )
+            && incoming().asesorUid == request.auth.uid
+            && incoming().status == 'Ditindaklanjuti Asesor'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'asesorUid', 'tanggapanAsesor', 'tandaTanganAsesor', 'tanggalTanggapanAsesor',
+              'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(feedbackId) && (
+        (existing().asesiUid == request.auth.uid && existing().status == 'Draft') ||
+        isAdmin()
+      );
+    }
+
+    match /ak02_decisions/{decisionId} {
+      allow get: if isSignedIn() && isValidId(decisionId) && (
+        existing().asesorUid == request.auth.uid ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email) ||
+        existing().asesiUid == request.auth.uid ||
+        (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.asesorUid == request.auth.uid ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        resource.data.asesiUid == request.auth.uid ||
+        (resource.data.asesiEmail != '' && resource.data.asesiEmail == request.auth.token.email) ||
+        isBootstrappedAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(decisionId)
+        && isValidAK02Decision(incoming())
+        && incoming().id == decisionId
+        && incoming().asesorUid == request.auth.uid
+        && incoming().asesiUid == ''
+        && incoming().pernyataanAsesiDiterima == false
+        && incoming().tandaTanganAsesi == ''
+        && incoming().status in ['Draft', 'Ditetapkan Asesor']
+        && (incoming().status == 'Draft' || (incoming().keputusan in ['Kompeten', 'Belum Kompeten'] && incoming().pernyataanAsesorDisetujui == true))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(decisionId)
+        && isValidAK02Decision(incoming())
+        && incoming().id == existing().id
+        && incoming().asesiId == existing().asesiId
+        && incoming().skemaId == existing().skemaId
+        && incoming().jadwalId == existing().jadwalId
+        && incoming().asesorUid == existing().asesorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            (
+              existing().asesorUid == request.auth.uid ||
+              (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email)
+            )
+            && existing().status != 'Diterima Asesi'
+            && incoming().status in ['Draft', 'Ditetapkan Asesor']
+            && (incoming().status == 'Draft' || (incoming().keputusan in ['Kompeten', 'Belum Kompeten'] && incoming().pernyataanAsesorDisetujui == true))
+            && incoming().asesiUid == existing().asesiUid
+            && incoming().pernyataanAsesiDiterima == existing().pernyataanAsesiDiterima
+            && incoming().tandaTanganAsesi == existing().tandaTanganAsesi
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'asesiEmail', 'asesiName', 'asesorId', 'asesorEmail', 'asesorName',
+              'asesorNoReg', 'kodeSkema', 'namaSkema', 'kodeJadwal', 'namaJadwal',
+              'tuk', 'tanggalAsesmen', 'tanggalKeputusan', 'unitDecisions',
+              'buktiRingkasan', 'keputusan', 'catatanPertimbanganAsesor',
+              'tindakLanjut', 'identifikasiKesenjangan', 'pernyataanAsesorDisetujui',
+              'tandaTanganAsesor', 'tanggalTandaTanganAsesor', 'status', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'Ditetapkan Asesor'
+            && (
+              existing().asesiUid == request.auth.uid ||
+              (existing().asesiUid == '' && (
+                (existing().asesiEmail != '' && existing().asesiEmail == request.auth.token.email) ||
+                existing().asesorUid == request.auth.uid
+              ))
+            )
+            && incoming().asesiUid == request.auth.uid
+            && incoming().status == 'Diterima Asesi'
+            && incoming().pernyataanAsesiDiterima == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'asesiUid', 'umpanBalikAsesi', 'pernyataanAsesiDiterima',
+              'tandaTanganAsesi', 'tanggalTandaTanganAsesi', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(decisionId) && (
+        (existing().asesorUid == request.auth.uid && existing().status == 'Draft') ||
+        isAdmin()
+      );
+    }
+
+    match /surat_tugas_asesor/{suratTugasId} {
+      allow get: if isSignedIn() && isValidId(suratTugasId) && (
+        isAdmin() ||
+        hasRole(['pimpinan', 'adminLSP']) ||
+        existing().ownerUid == request.auth.uid ||
+        (existing().asesorEmail != '' && existing().asesorEmail == request.auth.token.email)
+      );
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        isAdmin() ||
+        hasRole(['admin', 'pimpinan', 'adminLSP']) ||
+        (resource.data.asesorEmail != '' && resource.data.asesorEmail == request.auth.token.email) ||
+        resource.data.ownerUid == request.auth.uid
+      );
+      allow create: if isSignedIn()
+        && isValidId(suratTugasId)
+        && isValidSuratTugasAsesor(incoming())
+        && incoming().id_surat_tugas == suratTugasId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(suratTugasId)
+        && isValidSuratTugasAsesor(incoming())
+        && incoming().id_surat_tugas == existing().id_surat_tugas
+        && incoming().id_jadwal == existing().id_jadwal
+        && incoming().id_asesor == existing().id_asesor
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && isAdmin()
+        && (existing().status == 'Draft' || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nomor_surat', 'tanggal_surat', 'nama_asesor', 'nomor_registrasi',
+          'nama_skema', 'tanggal_asesmen', 'waktu_asesmen', 'nama_tuk',
+          'alamat_tuk', 'dasar_penugasan', 'uraian_tugas', 'nama_penandatangan',
+          'jabatan_penandatangan', 'status', 'kodeJadwal', 'jumlahPeserta',
+          'asesorEmail', 'updated_at'
+        ]);
+      allow delete: if isSignedIn() && isValidId(suratTugasId) && isAdmin();
+    }
+  }
+}
