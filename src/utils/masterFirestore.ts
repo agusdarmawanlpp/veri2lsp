@@ -1049,9 +1049,7 @@ export const mapDocToAsesi = (id: string, d: Record<string, unknown>): Asesi => 
 
 export const mapDocToUser = (id: string, d: Record<string, unknown>): User => {
   const role = normalizeRoleFromDb(d.role, d.role_id);
-  const rawStatus = typeof d.status === 'string' ? d.status.trim().toLowerCase() : '';
-  const active =
-    d.is_active !== false && rawStatus !== 'nonaktif' && rawStatus !== 'inactive';
+  const active = d.is_active !== false && d.status !== 'Nonaktif';
   const asesiId = typeof d.asesiId === 'string' && d.asesiId ? d.asesiId : undefined;
   return {
     id: String(d.id || id),
@@ -1495,38 +1493,101 @@ export const ensureInitialMasterSeed = async (params: {
   }
 };
 
-// ---------------- SAFE AUTH DEBUG LOGGING & REGISTERED USER VERIFICATION ----------------
+// ---------------- PENDING SELF-REGISTRATION & REGISTERED USER VERIFICATION ----------------
 
-export const maskEmailForLog = (raw: string | null | undefined): string => {
-  const clean = normalizeEmailKey(raw);
-  if (!clean) return '(none)';
-  const atIdx = clean.indexOf('@');
-  if (atIdx <= 0) return '***';
-  const local = clean.slice(0, atIdx);
-  const domain = clean.slice(atIdx + 1);
-  const visible = local.slice(0, Math.min(2, local.length));
-  return `${visible}***@${domain}`;
+const PENDING_REG_STORAGE_KEY = 'lsp_unindra_pending_self_reg_v1';
+const REGISTER_INTENT_SESSION_KEY = 'lsp_unindra_google_register_intent_v1';
+
+export const savePendingSelfRegistration = (email: string, name: string): void => {
+  const cleanEmail = normalizeEmailKey(email);
+  if (!cleanEmail) return;
+  try {
+    const raw = localStorage.getItem(PENDING_REG_STORAGE_KEY);
+    const map: Record<string, { email: string; name: string; createdAt: number }> = raw
+      ? JSON.parse(raw)
+      : {};
+    map[cleanEmail] = {
+      email: cleanEmail,
+      name: name.trim(),
+      createdAt: Date.now()
+    };
+    localStorage.setItem(PENDING_REG_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
 };
 
-export const logAuthDebug = (
-  stage: string,
-  details: Record<string, string | number | boolean | null | undefined>
-): void => {
-  // Structured non-PII diagnostic trace (never log passwords, tokens, NIK/NPM, or raw emails)
-  console.info('[LSP-AUTH]', stage, details);
+export const getPendingSelfRegistration = (
+  email: string | null | undefined
+): { email: string; name: string } | null => {
+  const cleanEmail = normalizeEmailKey(email);
+  if (!cleanEmail) return null;
+  try {
+    const raw = localStorage.getItem(PENDING_REG_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<
+      string,
+      { email: string; name: string; createdAt: number }
+    >;
+    const entry = map[cleanEmail];
+    if (!entry) return null;
+    // Expire pending registrations older than 24 hours
+    if (Date.now() - Number(entry.createdAt || 0) > 24 * 60 * 60 * 1000) {
+      delete map[cleanEmail];
+      localStorage.setItem(PENDING_REG_STORAGE_KEY, JSON.stringify(map));
+      return null;
+    }
+    return { email: entry.email, name: entry.name };
+  } catch {
+    return null;
+  }
 };
 
-interface RegisteredLookupMatch {
-  docId: string;
-  user: User;
-  fromIndexOnly: boolean;
-  lookupSource: 'uid_field' | 'email_field' | 'uid_doc' | 'email_index';
-}
+export const clearPendingSelfRegistration = (email: string | null | undefined): void => {
+  const cleanEmail = normalizeEmailKey(email);
+  if (!cleanEmail) return;
+  try {
+    const raw = localStorage.getItem(PENDING_REG_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    delete map[cleanEmail];
+    localStorage.setItem(PENDING_REG_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export const setAuthRegisterIntent = (active: boolean): void => {
+  try {
+    if (active) {
+      sessionStorage.setItem(REGISTER_INTENT_SESSION_KEY, String(Date.now()));
+    } else {
+      sessionStorage.removeItem(REGISTER_INTENT_SESSION_KEY);
+    }
+  } catch {
+    // ignore sessionStorage errors
+  }
+};
+
+export const hasAuthRegisterIntent = (): boolean => {
+  try {
+    const raw = sessionStorage.getItem(REGISTER_INTENT_SESSION_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || Date.now() - ts > 60 * 1000) {
+      sessionStorage.removeItem(REGISTER_INTENT_SESSION_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const findRegisteredUserInFirestore = async (
   rawEmail: string,
   safeUid: string
-): Promise<RegisteredLookupMatch | null> => {
+): Promise<User | null> => {
   const lowerEmail = normalizeEmailKey(rawEmail);
   const candidates = Array.from(new Set([lowerEmail, rawEmail.trim()].filter(Boolean)));
 
@@ -1540,18 +1601,10 @@ const findRegisteredUserInFirestore = async (
       const uidFieldSnap = await getDocs(uidFieldQ);
       if (!uidFieldSnap.empty) {
         const firstDoc = uidFieldSnap.docs[0];
-        return {
-          docId: firstDoc.id,
-          user: mapDocToUser(firstDoc.id, firstDoc.data() as Record<string, unknown>),
-          fromIndexOnly: false,
-          lookupSource: 'uid_field'
-        };
+        return mapDocToUser(firstDoc.id, firstDoc.data() as Record<string, unknown>);
       }
-    } catch (err) {
-      logAuthDebug('lookup_uid_field_error', {
-        uidPrefix: safeUid.slice(0, 8),
-        message: err instanceof Error ? err.message : String(err)
-      });
+    } catch {
+      // Continue to email lookups
     }
   }
 
@@ -1565,43 +1618,25 @@ const findRegisteredUserInFirestore = async (
       const emailSnap = await getDocs(emailQ);
       if (!emailSnap.empty) {
         const firstDoc = emailSnap.docs[0];
-        return {
-          docId: firstDoc.id,
-          user: mapDocToUser(firstDoc.id, firstDoc.data() as Record<string, unknown>),
-          fromIndexOnly: false,
-          lookupSource: 'email_field'
-        };
+        return mapDocToUser(firstDoc.id, firstDoc.data() as Record<string, unknown>);
       }
-    } catch (err) {
-      logAuthDebug('lookup_email_field_error', {
-        email: maskEmailForLog(emailCandidate),
-        message: err instanceof Error ? err.message : String(err)
-      });
+    } catch {
+      // Continue to fallback lookups
     }
   }
 
   // 3. Lookup by UID doc inside master_users (must match user email if present)
-  if (safeUid) {
-    try {
-      const uidSnap = await getDoc(doc(db, MASTER_COLLECTIONS.USERS, safeUid));
-      if (uidSnap.exists()) {
-        const mapped = mapDocToUser(uidSnap.id, uidSnap.data() as Record<string, unknown>);
-        const docEmail = normalizeEmailKey(mapped.email);
-        if (!docEmail || !lowerEmail || docEmail === lowerEmail) {
-          return {
-            docId: uidSnap.id,
-            user: mapped,
-            fromIndexOnly: false,
-            lookupSource: 'uid_doc'
-          };
-        }
+  try {
+    const uidSnap = await getDoc(doc(db, MASTER_COLLECTIONS.USERS, safeUid));
+    if (uidSnap.exists()) {
+      const mapped = mapDocToUser(uidSnap.id, uidSnap.data() as Record<string, unknown>);
+      const docEmail = normalizeEmailKey(mapped.email);
+      if (!docEmail || !lowerEmail || docEmail === lowerEmail) {
+        return mapped;
       }
-    } catch (err) {
-      logAuthDebug('lookup_uid_doc_error', {
-        uidPrefix: safeUid.slice(0, 8),
-        message: err instanceof Error ? err.message : String(err)
-      });
     }
+  } catch {
+    // Continue to index lookup
   }
 
   // 4. Fallback lookup via user_email_index/{email}
@@ -1615,40 +1650,24 @@ const findRegisteredUserInFirestore = async (
           try {
             const targetSnap = await getDoc(doc(db, MASTER_COLLECTIONS.USERS, targetUserId));
             if (targetSnap.exists()) {
-              return {
-                docId: targetSnap.id,
-                user: mapDocToUser(targetSnap.id, targetSnap.data() as Record<string, unknown>),
-                fromIndexOnly: false,
-                lookupSource: 'email_index'
-              };
+              return mapDocToUser(targetSnap.id, targetSnap.data() as Record<string, unknown>);
             }
-          } catch (err) {
-            logAuthDebug('lookup_target_user_error', {
-              targetUserId,
-              message: err instanceof Error ? err.message : String(err)
-            });
+          } catch {
+            // Use role/status directly from verified index doc
           }
         }
-        return {
-          docId: targetUserId || safeUid,
-          user: mapDocToUser(targetUserId || safeUid, {
-            id: targetUserId || safeUid,
-            uid: safeUid,
-            name: lowerEmail.split('@')[0],
-            username: lowerEmail,
-            email: lowerEmail,
-            role: d.role,
-            status: d.status
-          }),
-          fromIndexOnly: true,
-          lookupSource: 'email_index'
-        };
+        return mapDocToUser(targetUserId || safeUid, {
+          id: targetUserId || safeUid,
+          uid: safeUid,
+          name: lowerEmail.split('@')[0],
+          username: lowerEmail,
+          email: lowerEmail,
+          role: d.role,
+          status: d.status
+        });
       }
-    } catch (err) {
-      logAuthDebug('lookup_email_index_error', {
-        email: maskEmailForLog(lowerEmail),
-        message: err instanceof Error ? err.message : String(err)
-      });
+    } catch {
+      // Not registered or unavailable
     }
   }
 
@@ -1686,8 +1705,7 @@ export type AuthVerificationResult =
 /**
  * Strict login verification:
  * - Only permits login when email/uid is registered in `master_users`
- * - Rejects unregistered accounts and inactive accounts (never auto-creates accounts)
- * - Auto-binds `uid` on first verified sign-in when `uid` field in `master_users` is empty
+ * - Rejects unregistered emails (never auto-creates accounts on Google login)
  * - Resolves permissions strictly based on `role` / `role_id` saved in `master_users`
  */
 export const verifyRegisteredUserInFirestore = async (params: {
@@ -1701,60 +1719,16 @@ export const verifyRegisteredUserInFirestore = async (params: {
   const safeUid = sanitizeSafeId(firebaseUser.uid, firebaseUser.uid);
   const isBootstrappedAdmin = email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
 
-  logAuthDebug('verify_user_start', {
-    uidPrefix: safeUid.slice(0, 8),
-    email: maskEmailForLog(email),
-    emailVerified: firebaseUser.emailVerified,
-    providers: firebaseUser.providerData.map((p) => p.providerId).join(',')
-  });
-
-  const matched = await findRegisteredUserInFirestore(rawEmail, safeUid);
-  if (matched) {
-    const existing = matched.user;
+  const existing = await findRegisteredUserInFirestore(rawEmail, safeUid);
+  if (existing) {
     if (existing.is_active === false || existing.status === 'Nonaktif') {
-      logAuthDebug('verify_user_inactive', {
-        docId: matched.docId,
-        role: existing.role,
-        lookupSource: matched.lookupSource
-      });
       return { status: 'inactive', user: existing };
     }
-
-    // Bind Firebase Auth UID on first verified sign-in when master_users doc has empty uid
-    let uidBound = Boolean(existing.uid);
-    if (!existing.uid && !matched.fromIndexOnly && safeUid) {
-      try {
-        await updateDoc(doc(db, MASTER_COLLECTIONS.USERS, matched.docId), {
-          uid: safeUid,
-          updatedAt: serverTimestamp()
-        });
-        uidBound = true;
-        logAuthDebug('verify_user_uid_bound', {
-          docId: matched.docId,
-          uidPrefix: safeUid.slice(0, 8)
-        });
-      } catch (err) {
-        logAuthDebug('verify_user_uid_bind_skipped', {
-          docId: matched.docId,
-          message: err instanceof Error ? err.message : String(err)
-        });
-      }
-    }
-
     const resolved: User = {
       ...enrichUserEntityLinks(existing, firebaseUser, asesiList, asesorList),
-      uid: existing.uid || safeUid,
       role: isBootstrappedAdmin && existing.role !== 'admin' ? 'admin' : existing.role,
       role_id: isBootstrappedAdmin ? 1 : existing.role_id || getRoleIdFromRole(existing.role)
     };
-
-    logAuthDebug('verify_user_ok', {
-      docId: matched.docId,
-      role: resolved.role,
-      lookupSource: matched.lookupSource,
-      uidBound,
-      mustChangePassword: Boolean(resolved.mustChangePassword)
-    });
     return { status: 'ok', user: resolved };
   }
 
@@ -1783,20 +1757,110 @@ export const verifyRegisteredUserInFirestore = async (params: {
         updatedAt: serverTimestamp()
       });
       await upsertUserEmailIndex(adminUser, safeUid);
-      logAuthDebug('verify_user_bootstrapped_admin', {
-        docId: safeUid,
-        email: maskEmailForLog(email)
-      });
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `${MASTER_COLLECTIONS.USERS}/${safeUid}`);
     }
     return { status: 'ok', user: adminUser };
   }
 
-  logAuthDebug('verify_user_not_registered', {
-    uidPrefix: safeUid.slice(0, 8),
-    email: maskEmailForLog(email)
-  });
+  // Email NOT registered in master_users -> DENY login
   return { status: 'not_registered', user: null };
+};
+
+const inFlightRegistrations = new Map<
+  string,
+  Promise<{ status: 'registered' | 'already_registered' | 'inactive'; user: User }>
+>();
+
+/**
+ * Explicit self-registration ("Daftar Akun Baru"):
+ * - If email already exists in master_users, returns it with its registered role
+ * - Otherwise creates a new master_users/{uid} + user_email_index/{email} entry (role: 'asesi')
+ */
+export const registerAuthUserToMasterUsers = async (params: {
+  firebaseUser: FirebaseUser;
+  fullName?: string;
+  asesiList?: Asesi[];
+  asesorList?: Asesor[];
+}): Promise<{ status: 'registered' | 'already_registered' | 'inactive'; user: User }> => {
+  const safeUid = sanitizeSafeId(params.firebaseUser.uid, params.firebaseUser.uid);
+  const existingTask = inFlightRegistrations.get(safeUid);
+  if (existingTask) {
+    return existingTask;
+  }
+
+  const task = (async () => {
+    const { firebaseUser, fullName, asesiList = [], asesorList = [] } = params;
+    const rawEmail = (firebaseUser.email || '').trim();
+    const email = normalizeEmailKey(rawEmail);
+    const isBootstrappedAdmin = email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+    const existing = await findRegisteredUserInFirestore(rawEmail, safeUid);
+    if (existing) {
+      clearPendingSelfRegistration(email);
+      if (existing.status === 'Nonaktif') {
+        return { status: 'inactive' as const, user: existing };
+      }
+      return {
+        status: 'already_registered' as const,
+        user: {
+          ...enrichUserEntityLinks(existing, firebaseUser, asesiList, asesorList),
+          role: isBootstrappedAdmin ? 'admin' : existing.role
+        }
+      };
+    }
+
+    const matchedAsesor = asesorList.find((a) => normalizeEmailKey(a.email) === email);
+    const matchedAsesi = asesiList.find((a) => normalizeEmailKey(a.email) === email);
+    const assignedRole: User['role'] = isBootstrappedAdmin ? 'admin' : 'asesi';
+
+    const newUser: User = {
+      id: safeUid,
+      uid: safeUid,
+      name:
+        fullName?.trim() ||
+        firebaseUser.displayName?.trim() ||
+        matchedAsesi?.nama ||
+        matchedAsesor?.nama ||
+        (email ? email.split('@')[0] : 'Pengguna LSP'),
+      username: email || safeUid,
+      email,
+      role: assignedRole,
+      role_id: getRoleIdFromRole(assignedRole),
+      is_active: true,
+      id_pendaftaran: matchedAsesi?.id,
+      asesiId: matchedAsesi?.id,
+      asesorId: matchedAsesor?.id,
+      autoGenerated: false,
+      usernameCustomized: false,
+      mustChangePassword: false,
+      status: 'Aktif',
+      avatar: firebaseUser.photoURL || undefined,
+      npmNidn: matchedAsesi?.npm || undefined,
+      prodi: matchedAsesi?.prodi || undefined
+    };
+
+    const createPayload = buildUserPayload(newUser, safeUid);
+    try {
+      await setDoc(doc(db, MASTER_COLLECTIONS.USERS, safeUid), {
+        ...createPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      await upsertUserEmailIndex(newUser, safeUid);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `${MASTER_COLLECTIONS.USERS}/${safeUid}`);
+    }
+
+    clearPendingSelfRegistration(email);
+    return { status: 'registered' as const, user: newUser };
+  })();
+
+  inFlightRegistrations.set(safeUid, task);
+  try {
+    return await task;
+  } finally {
+    inFlightRegistrations.delete(safeUid);
+  }
 };
 

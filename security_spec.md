@@ -4,13 +4,13 @@
 ### Authentication & Master Collections (`/master_users`, `/user_email_index`, `/master_skema`, `/master_muk`, `/master_tuk`, `/master_asesor`, `/master_asesi`, `/jadwal_uji`, `/sertifikat_records`, `/app_settings`)
 - **Email Verification Gate**: All collections deny access unless `request.auth != null && request.auth.token.email_verified == true`.
 - **Registered-Email Authentication Gate & `/user_email_index/{emailKey}`**:
-  - Client login verifies the signed-in email exists in `/master_users` (backed by `/user_email_index/{emailKey}`) before permitting dashboard entry; unregistered emails are signed out and rejected (no automatic account creation).
-  - Creation on `/master_users/{userId}` and `/user_email_index/{emailKey}` is strictly restricted to `isAdmin()` (including `isBootstrappedAdmin()`).
+  - Client login verifies the signed-in email exists in `/master_users` (backed by `/user_email_index/{emailKey}`) before permitting dashboard entry; unregistered emails are signed out and directed to register first.
+  - Self-registration `create` on `/master_users/{userId}` and `/user_email_index/{emailKey}` by a non-admin MUST strictly enforce `role == 'asesi'` and `status == 'Aktif'`.
   - Pre-registered users added by an Admin in `/master_users` inherit their Admin-assigned role via `/user_email_index/$(request.auth.token.email)` without privilege escalation.
 - **Anti-Privilege-Escalation on `/master_users/{userId}`**:
-  - No non-admin `create` is allowed on `/master_users/{userId}` or `/user_email_index/{emailKey}`; `incoming().password` must be absent or empty (never persist user passwords to Firestore).
-  - Self-update on `/master_users` cannot modify `role`, `status`, `email`, `username`, `id`, `ownerUid`, or `createdAt` (only Admin can change user role/status), and can only bind `uid` when empty.
-  - `list` is strictly scoped to `uid == request.auth.uid || ownerUid == request.auth.uid || email == request.auth.token.email || isBootstrappedAdmin()`.
+  - Self-registration `create` by a non-admin MUST satisfy `userId == request.auth.uid`, `incoming().role == 'asesi'`, `incoming().status == 'Aktif'`, and `incoming().password == ''` (never persist user passwords to Firestore).
+  - Self-update on `/master_users` cannot modify `role`, `status`, `email`, `id`, `ownerUid`, or `createdAt` (only Admin can change user role/status).
+  - `list` is strictly scoped to `ownerUid == request.auth.uid || email == request.auth.token.email || isBootstrappedAdmin()`.
 - **PII Isolation (`/master_asesi`, `/master_asesor`, `/sertifikat_records`)**:
   - Never readable via blanket `isSignedIn()` queries. `list` & `get` strictly scope to `ownerUid == request.auth.uid`, matching user `email`, assigned `asesorEmail`, or `isAdmin()` / `isBootstrappedAdmin()`.
 - **Catalog & Public Directory Collections (`/master_skema`, `/master_muk`, `/master_tuk`, `/jadwal_uji`, `/public_asesor_directory`)**:

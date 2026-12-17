@@ -1263,7 +1263,14 @@ service cloud.firestore {
         && (!('password' in incoming()) || incoming().password == '')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && (
+          isAdmin() ||
+          (
+            userId == request.auth.uid
+            && incoming().role == 'asesi'
+            && incoming().status == 'Aktif'
+          )
+        );
       allow update: if isSignedIn()
         && isValidId(userId)
         && isValidMasterUser(incoming())
@@ -1305,7 +1312,15 @@ service cloud.firestore {
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && (
+          isAdmin() ||
+          (
+            emailKey == request.auth.token.email
+            && incoming().userId == request.auth.uid
+            && incoming().role == 'asesi'
+            && incoming().status == 'Aktif'
+          )
+        );
       allow update: if isSignedIn()
         && isValidEmailKey(emailKey)
         && isValidUserEmailIndex(incoming())

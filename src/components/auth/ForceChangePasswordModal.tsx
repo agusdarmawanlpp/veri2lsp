@@ -13,11 +13,9 @@ import {
 import { auth } from '../../firebase';
 import { User } from '../../types';
 import { DEFAULT_INITIAL_PASSWORD } from '../../utils/asesiUserSync';
+import { changePasswordViaBackend } from '../../utils/authApi';
 import { LSP_LOGO_URL } from '../../utils/brandAssets';
-import {
-  logAuthDebug,
-  markUserPasswordChangedInFirestore
-} from '../../utils/masterFirestore';
+import { markUserPasswordChangedInFirestore } from '../../utils/masterFirestore';
 import { getRoleIdFromRole, ROLE_META } from '../../utils/roleMenuConfig';
 
 interface ForceChangePasswordModalProps {
@@ -72,22 +70,27 @@ export const ForceChangePasswordModal: React.FC<ForceChangePasswordModalProps> =
 
     setSubmitting(true);
     try {
-      await updatePassword(fbUser, newPassword);
-      await markUserPasswordChangedInFirestore(user.id);
-      logAuthDebug('force_password_change_success', {
-        userId: user.id,
-        role: user.role
-      });
-      onPasswordChanged({ ...user, mustChangePassword: false });
+      const idToken = await fbUser.getIdToken();
+      const res = await changePasswordViaBackend(idToken, { newPassword });
+      if (res.ok && res.user) {
+        onPasswordChanged({ ...res.user, mustChangePassword: false });
+        return;
+      }
+
+      // Fallback when backend Admin IAM is not yet enabled on preview host
+      if (res.code === 'ADMIN_IAM_REQUIRED' || (res.status ?? 500) >= 500) {
+        await updatePassword(fbUser, newPassword);
+        await markUserPasswordChangedInFirestore(user.id);
+        onPasswordChanged({ ...user, mustChangePassword: false });
+        return;
+      }
+
+      setErrorMsg(res.message || 'Gagal memperbarui kata sandi. Silakan coba lagi.');
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: string }).code)
           : '';
-      logAuthDebug('force_password_change_error', {
-        userId: user.id,
-        code: code || 'unknown'
-      });
       if (code === 'auth/requires-recent-login') {
         setErrorMsg(
           'Sesi autentikasi perlu diperbarui. Silakan keluar lalu masuk kembali untuk mengganti kata sandi.'

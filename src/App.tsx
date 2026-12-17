@@ -89,6 +89,7 @@ import {
   ROLE_META
 } from './utils/roleMenuConfig';
 import {
+  getDefaultProvisionPassword,
   INITIAL_SYSTEM_USERS,
   syncAsesiUsers,
   syncAsesorUsers,
@@ -107,7 +108,7 @@ import {
   buildUserPayload,
   deleteSertifikatFromFirestore,
   ensureInitialMasterSeed,
-  logAuthDebug,
+  getPendingSelfRegistration,
   mapDocToAsesi,
   mapDocToAsesor,
   mapDocToJadwal,
@@ -116,6 +117,7 @@ import {
   mapDocToSkema,
   mapDocToTuk,
   mapDocToUser,
+  registerAuthUserToMasterUsers,
   saveLspProfileToFirestore,
   saveRolePermissionsToFirestore,
   saveSertifikatToFirestore,
@@ -128,7 +130,11 @@ import {
   syncCollectionDiff,
   verifyRegisteredUserInFirestore
 } from './utils/masterFirestore';
-import { provisionEmailAuthUserWithSecondaryApp } from './utils/authApi';
+import {
+  provisionAuthBatchViaBackend,
+  provisionAuthUserViaBackend,
+  verifyGoogleAccountWithBackend
+} from './utils/authApi';
 import {
   deleteAk01FromFirestore,
   deleteApl01SubmissionFromFirestore,
@@ -253,6 +259,7 @@ export default function App() {
   const mapa01Ref = useRef<MAPA01Data[]>([]);
   const mapa02Ref = useRef<MAPA02Data[]>([]);
   const rolePermissionsRef = useRef<RoleMenuPermissions>(DEFAULT_ROLE_PERMISSIONS);
+  const authBatchAttemptedRef = useRef<Set<string>>(new Set());
 
   const showToast = (type: AlertType, title: string, message: string) => {
     setToastState({ isOpen: true, type, title, message });
@@ -295,20 +302,44 @@ export default function App() {
       }
 
       try {
-        const clientVerify = await verifyRegisteredUserInFirestore({
-          firebaseUser: fbUser,
-          asesiList: asesiRef.current,
-          asesorList: asesorRef.current
-        });
-
         let profile: User | null = null;
-        if (clientVerify.status === 'ok') {
-          profile = clientVerify.user;
-        } else if (clientVerify.status === 'inactive') {
-          logAuthDebug('session_restore_rejected_inactive', {
-            uidPrefix: fbUser.uid.slice(0, 8),
-            role: clientVerify.user.role
+        const isGoogleProvider = fbUser.providerData.some(
+          (provider) => provider.providerId === 'google.com'
+        );
+
+        let verifyStatus: 'ok' | 'not_registered' | 'inactive' = 'not_registered';
+        let verifiedProfile: User | null = null;
+
+        try {
+          const idToken = await fbUser.getIdToken();
+          const backendRes = await verifyGoogleAccountWithBackend(idToken);
+          if (backendRes.status === 'ok') {
+            verifyStatus = 'ok';
+            verifiedProfile = backendRes.user;
+          } else if (backendRes.status === 'not_registered' || backendRes.status === 'inactive') {
+            verifyStatus = backendRes.status;
+          } else {
+            const clientVerify = await verifyRegisteredUserInFirestore({
+              firebaseUser: fbUser,
+              asesiList: asesiRef.current,
+              asesorList: asesorRef.current
+            });
+            verifyStatus = clientVerify.status;
+            verifiedProfile = clientVerify.user;
+          }
+        } catch {
+          const clientVerify = await verifyRegisteredUserInFirestore({
+            firebaseUser: fbUser,
+            asesiList: asesiRef.current,
+            asesorList: asesorRef.current
           });
+          verifyStatus = clientVerify.status;
+          verifiedProfile = clientVerify.user;
+        }
+
+        if (verifyStatus === 'ok' && verifiedProfile) {
+          profile = verifiedProfile;
+        } else if (verifyStatus === 'inactive') {
           await signOut(auth);
           setCurrentUser(null);
           setViewMode((prev) => (prev === 'dashboard' ? 'login' : prev));
@@ -320,24 +351,47 @@ export default function App() {
           setAuthChecking(false);
           return;
         } else {
-          logAuthDebug('session_restore_rejected_not_registered', {
-            uidPrefix: fbUser.uid.slice(0, 8)
-          });
-          await signOut(auth);
-          setCurrentUser(null);
-          setViewMode((prev) => {
-            if (prev === 'dashboard') {
+          // Google Sign-In must NEVER auto-create LSP accounts for unregistered emails
+          const pendingReg = !isGoogleProvider
+            ? getPendingSelfRegistration(fbUser.email)
+            : null;
+          if (pendingReg) {
+            const regRes = await registerAuthUserToMasterUsers({
+              firebaseUser: fbUser,
+              fullName: pendingReg.name,
+              asesiList: asesiRef.current,
+              asesorList: asesorRef.current
+            });
+            if (regRes.status === 'inactive') {
+              await signOut(auth);
+              setCurrentUser(null);
+              setViewMode((prev) => (prev === 'dashboard' ? 'login' : prev));
               showToast(
                 'error',
-                'Email Belum Terdaftar',
-                `Email ${fbUser.email || ''} belum terdaftar pada database Master User (master_users). Hubungi Administrator LSP.`
+                'Akun Nonaktif',
+                'Akun Anda berstatus Nonaktif. Hubungi Administrator LSP UNINDRA.'
               );
-              return 'login';
+              setAuthChecking(false);
+              return;
             }
-            return prev;
-          });
-          setAuthChecking(false);
-          return;
+            profile = regRes.user;
+          } else {
+            await signOut(auth);
+            setCurrentUser(null);
+            setViewMode((prev) => {
+              if (prev === 'dashboard') {
+                showToast(
+                  'error',
+                  'Email Belum Terdaftar',
+                  `Email ${fbUser.email || ''} belum terdaftar pada database Master User (master_users). Hubungi Administrator LSP.`
+                );
+                return 'login';
+              }
+              return prev;
+            });
+            setAuthChecking(false);
+            return;
+          }
         }
 
         setCurrentUser(profile);
@@ -541,6 +595,31 @@ export default function App() {
           setUserList(items);
           if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
             void syncAllUserEmailIndexes(items, uid);
+            const missingAuthUsers = items.filter(
+              (u) =>
+                !u.uid &&
+                u.email &&
+                u.email.includes('@') &&
+                !authBatchAttemptedRef.current.has(u.id)
+            );
+            if (missingAuthUsers.length > 0 && auth.currentUser) {
+              missingAuthUsers.forEach((u) => authBatchAttemptedRef.current.add(u.id));
+              void auth.currentUser
+                .getIdToken()
+                .then((idToken) =>
+                  provisionAuthBatchViaBackend(
+                    idToken,
+                    missingAuthUsers.slice(0, 60).map((u) => ({
+                      userId: u.id,
+                      email: u.email,
+                      name: u.name,
+                      password: getDefaultProvisionPassword(u.role),
+                      status: u.status || (u.is_active === false ? 'Nonaktif' : 'Aktif')
+                    }))
+                  )
+                )
+                .catch(() => {});
+            }
           }
         },
         onSubError(MASTER_COLLECTIONS.USERS),
@@ -1066,6 +1145,29 @@ export default function App() {
     }
   };
 
+  const triggerBatchAuthProvision = async (targetUsers: User[]) => {
+    if (!auth.currentUser) return;
+    const candidates = targetUsers.filter(
+      (u) => !u.uid && u.email && u.email.includes('@')
+    );
+    if (candidates.length === 0) return;
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      await provisionAuthBatchViaBackend(
+        idToken,
+        candidates.slice(0, 60).map((u) => ({
+          userId: u.id,
+          email: u.email,
+          name: u.name,
+          password: getDefaultProvisionPassword(u.role),
+          status: u.status || (u.is_active === false ? 'Nonaktif' : 'Aktif')
+        }))
+      );
+    } catch {
+      // background auth provisioning failure does not block Firestore master sync
+    }
+  };
+
   const handleProvisionAuthUser = async (payload: {
     userId: string;
     email: string;
@@ -1075,26 +1177,18 @@ export default function App() {
     mustChangePassword?: boolean;
   }): Promise<{ uid?: string; error?: string }> => {
     if (!auth.currentUser) {
-      return { error: 'Sesi Administrator tidak ditemukan.' };
-    }
-    if (!payload.password) {
-      return {};
+      return { error: 'Sesi Firebase Admin tidak ditemukan.' };
     }
     try {
-      const res = await provisionEmailAuthUserWithSecondaryApp({
-        email: payload.email,
-        password: payload.password
-      });
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await provisionAuthUserViaBackend(idToken, payload);
       if (res.ok && res.uid) {
         return { uid: res.uid };
-      }
-      if (res.code === 'auth/email-already-in-use') {
-        return {};
       }
       return { error: res.message || 'Gagal menyinkronkan akun ke Firebase Authentication.' };
     } catch (err) {
       return {
-        error: err instanceof Error ? err.message : 'Gagal membuat akun Firebase Authentication.'
+        error: err instanceof Error ? err.message : 'Gagal menghubungi server provisioning Auth.'
       };
     }
   };
@@ -1102,12 +1196,14 @@ export default function App() {
   const handleSyncAsesiUsers = (): number => {
     const synced = syncAsesiUsers(asesiRef.current, userRef.current);
     updateUserListWithSync(synced);
+    void triggerBatchAuthProvision(synced);
     return synced.filter((u) => u.role === 'asesi').length;
   };
 
   const handleSyncAsesorUsers = (): number => {
     const synced = syncAsesorUsers(asesorRef.current, userRef.current);
     updateUserListWithSync(synced);
+    void triggerBatchAuthProvision(synced);
     return synced.filter((u) => u.role === 'asesor').length;
   };
 
@@ -2164,13 +2260,25 @@ export default function App() {
                       setFirebaseUser(auth.currentUser);
                       setCurrentUser(verifyRes.user);
                     } else if (verifyRes.status === 'not_registered') {
-                      await signOut(auth);
-                      setViewMode('login');
-                      showToast(
-                        'error',
-                        'Email Belum Terdaftar',
-                        'Email Anda belum terdaftar pada database Master User (master_users). Hubungi Administrator LSP.'
-                      );
+                      const pendingReg = getPendingSelfRegistration(auth.currentUser.email);
+                      if (pendingReg) {
+                        const regRes = await registerAuthUserToMasterUsers({
+                          firebaseUser: auth.currentUser,
+                          fullName: pendingReg.name,
+                          asesiList: asesiRef.current,
+                          asesorList: asesorRef.current
+                        });
+                        setFirebaseUser(auth.currentUser);
+                        setCurrentUser(regRes.user);
+                      } else {
+                        await signOut(auth);
+                        setViewMode('login');
+                        showToast(
+                          'error',
+                          'Email Belum Terdaftar',
+                          'Email Anda belum terdaftar pada database Master User (master_users). Silakan daftar terlebih dahulu.'
+                        );
+                      }
                     } else {
                       await signOut(auth);
                       setViewMode('login');

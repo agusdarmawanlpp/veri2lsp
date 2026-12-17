@@ -7,29 +7,38 @@ import {
   ShieldCheck,
   ArrowLeft,
   KeyRound,
+  Mail,
+  UserPlus,
   Loader2,
   CheckCircle2,
-  BookOpen,
-  AlertCircle
+  BookOpen
 } from 'lucide-react';
 import {
   browserLocalPersistence,
   browserSessionPersistence,
+  createUserWithEmailAndPassword,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
+  signInWithCustomToken,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signOut
+  signOut,
+  updateProfile
 } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../../firebase';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
-  logAuthDebug,
-  maskEmailForLog,
+  getPendingSelfRegistration,
+  registerAuthUserToMasterUsers,
+  savePendingSelfRegistration,
   verifyRegisteredUserInFirestore
 } from '../../utils/masterFirestore';
-import { User as UserType } from '../../types';
+import {
+  loginWithUsernameApi,
+  verifyGoogleAccountWithBackend
+} from '../../utils/authApi';
+import { Role, User as UserType } from '../../types';
 import { LSP_LOGO_URL } from '../../utils/brandAssets';
 
 interface LoginPageProps {
@@ -42,9 +51,13 @@ interface LoginPageProps {
 export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
   onBackToLanding,
-  onOpenManualBook
+  onOpenManualBook,
+  users = []
 }) => {
-  const [identifierInput, setIdentifierInput] = useState<string>('');
+  const [selectedRole, setSelectedRole] = useState<Role>('admin');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [fullName, setFullName] = useState<string>('');
+  const [emailInput, setEmailInput] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberMe, setRememberMe] = useState<boolean>(true);
@@ -53,6 +66,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [needsVerification, setNeedsVerification] = useState<boolean>(false);
 
+  const roleLabels: Record<Role, string> = {
+    admin: 'Administrator',
+    adminTUK: 'Admin TUK',
+    asesor: 'Asesor',
+    asesi: 'Asesi',
+    pimpinan: 'Admin LSP'
+  };
+
+  const handleRoleSelect = (role: Role) => {
+    setSelectedRole(role);
+    setErrorMsg('');
+    setInfoMsg('');
+  };
+
   const mapFirebaseAuthError = (err: unknown): string => {
     const code =
       typeof err === 'object' && err !== null && 'code' in err
@@ -60,49 +87,59 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         : '';
     const message = err instanceof Error ? err.message : String(err);
 
-    logAuthDebug('firebase_auth_error', {
-      code: code || 'unknown',
-      providerDisabledHint: message.includes('PASSWORD_LOGIN_DISABLED')
-    });
-
+    if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+      return 'Provider Email/Password belum diaktifkan di Firebase Console → Authentication → Sign-in method. Silakan aktifkan Email/Password atau gunakan tombol "Masuk dengan Google" di bawah.';
+    }
     if (
-      code === 'auth/operation-not-allowed' ||
-      code === 'auth/configuration-not-found' ||
-      message.includes('PASSWORD_LOGIN_DISABLED')
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
     ) {
-      return 'Provider Email/Password saat ini NONAKTIF di Firebase Console (Authentication -> Sign-in method). Aktifkan provider Email/Password pada project Firebase atau gunakan tombol "Masuk dengan Google" di bawah.';
+      return 'Username, email, atau kata sandi tidak valid. Periksa kembali kredensial Anda atau gunakan Login Google.';
     }
-    if (code === 'auth/user-not-found') {
-      return 'Akun email tersebut belum terdaftar di Firebase Authentication. Hubungi Administrator LSP untuk provisi akun atau gunakan Login Google.';
+    if (code === 'auth/email-already-in-use') {
+      return 'Email ini sudah terdaftar di Firebase Authentication. Silakan masuk menggunakan mode Login.';
     }
-    if (code === 'auth/wrong-password') {
-      return 'Kata sandi yang Anda masukkan salah. Periksa kembali penulisan kata sandi atau klik "Lupa Password?".';
-    }
-    if (code === 'auth/invalid-credential') {
-      return 'Kredensial tidak cocok di Firebase Authentication: pastikan email dan kata sandi benar, atau gunakan tombol "Masuk dengan Google" jika akun Anda terhubung dengan Google.';
-    }
-    if (code === 'auth/user-disabled') {
-      return 'Akun ini dinonaktifkan pada Firebase Authentication. Hubungi Administrator LSP UNINDRA.';
+    if (code === 'auth/weak-password') {
+      return 'Kata sandi terlalu lemah. Gunakan minimal 6 karakter.';
     }
     if (code === 'auth/invalid-email') {
       return 'Format alamat email tidak valid.';
     }
     if (code === 'auth/too-many-requests') {
-      return 'Terlalu banyak percobaan login gagal. Silakan tunggu beberapa menit sebelum mencoba lagi atau reset kata sandi.';
-    }
-    if (code === 'auth/network-request-failed') {
-      return 'Gagal menghubungi server Firebase Authentication. Periksa koneksi internet atau pemblokir jaringan Anda.';
+      return 'Terlalu banyak percobaan login. Silakan tunggu beberapa saat sebelum mencoba lagi.';
     }
     if (code === 'auth/popup-closed-by-user') {
-      return 'Jendela login Google ditutup sebelum proses masuk selesai.';
+      return 'Jendela login Google ditutup sebelum selesai.';
     }
     if (code === 'auth/popup-blocked') {
-      return 'Popup login Google diblokir browser. Izinkan popup untuk melanjutkan.';
+      return 'Popup login diblokir oleh browser. Mohon izinkan popup untuk melanjutkan login Google.';
     }
-    if (code === 'auth/unauthorized-domain') {
-      return 'Domain aplikasi ini belum ditambahkan ke Authorized Domains di Firebase Console Authentication.';
+    return `Autentikasi gagal: ${message}`;
+  };
+
+  const resolveEmailForReset = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (trimmed.includes('@')) return trimmed.toLowerCase();
+    const q = trimmed.toLowerCase();
+    const matched = users.find(
+      (u) =>
+        u.username.toLowerCase() === q ||
+        u.email.toLowerCase() === q ||
+        (u.npmNidn &&
+          u.npmNidn
+            .toLowerCase()
+            .split('/')
+            .some((part) => part.trim() === q))
+    );
+    return matched?.email ? matched.email.toLowerCase() : trimmed;
+  };
+
+  const completeLoginSuccess = (user: UserType) => {
+    if (user.role !== 'pimpinan') {
+      setSelectedRole(user.role);
     }
-    return `Autentikasi gagal (${code || 'unknown'}): ${message}`;
+    onLoginSuccess(user);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -111,25 +148,25 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setInfoMsg('');
     setNeedsVerification(false);
 
-    const identifier = identifierInput.trim();
+    const identifier = emailInput.trim();
     if (!identifier || !password) {
-      setErrorMsg('Username (NIK/NPM/MET) atau Email dan kata sandi wajib diisi.');
+      setErrorMsg(
+        authMode === 'register'
+          ? 'Email dan kata sandi wajib diisi.'
+          : 'Username (NIK/NPM/MET) dan kata sandi wajib diisi.'
+      );
       return;
     }
 
-    logAuthDebug('password_login_attempt', {
-      hasAtSymbol: identifier.includes('@'),
-      email: identifier.includes('@') ? maskEmailForLog(identifier) : '(non-email-username)'
-    });
-
-    if (!identifier.includes('@')) {
-      logAuthDebug('password_login_blocked_starter_tier_username_lookup', {
-        reason: 'non_email_identifier_requires_backend_admin_iam'
-      });
-      setErrorMsg(
-        `Login dengan username non-email ("${identifier}") tidak dapat mencari email ke server karena project Firebase saat ini berada di Starter Tier (Firebase Admin SDK IAM & Custom Token dibatasi platform). Gunakan alamat email terdaftar + kata sandi atau tombol "Masuk dengan Google", atau tingkatkan project Firebase ke paket standar (Cloud Billing) untuk mengaktifkan lookup NIK/NPM/MET di backend.`
-      );
-      return;
+    if (authMode === 'register') {
+      if (!identifier.includes('@')) {
+        setErrorMsg('Masukkan alamat email yang valid untuk pendaftaran akun baru.');
+        return;
+      }
+      if (!fullName.trim()) {
+        setErrorMsg('Nama lengkap wajib diisi saat pendaftaran akun baru.');
+        return;
+      }
     }
 
     setIsLoading(true);
@@ -139,54 +176,94 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         rememberMe ? browserLocalPersistence : browserSessionPersistence
       );
 
-      const normalizedEmail = identifier.toLowerCase();
-      const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
-
-      if (!cred.user.emailVerified) {
-        logAuthDebug('password_login_email_unverified', {
-          uidPrefix: cred.user.uid.slice(0, 8),
-          email: maskEmailForLog(cred.user.email)
-        });
+      // MODE 1: Email+Password Self-Registration
+      if (authMode === 'register') {
+        const normalizedEmail = identifier.toLowerCase();
+        const cred = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+        if (fullName.trim()) {
+          await updateProfile(cred.user, { displayName: fullName.trim() });
+        }
+        savePendingSelfRegistration(normalizedEmail, fullName.trim());
+        await sendEmailVerification(cred.user);
         setNeedsVerification(true);
         setInfoMsg(
-          `Email ${cred.user.email} belum diverifikasi. Aturan keamanan Firestore mewajibkan verifikasi email terlebih dahulu sebelum mengakses data.`
+          `Akun berhasil didaftarkan! Email verifikasi telah dikirim ke ${normalizedEmail}. Silakan klik tautan verifikasi di inbox/spam email Anda lalu login kembali untuk melengkapi pendaftaran ke Master User.`
         );
+        setAuthMode('login');
         return;
       }
 
-      const verifyRes = await verifyRegisteredUserInFirestore({
-        firebaseUser: cred.user
-      });
+      // MODE 2: Secure Dual Authentication via Username + Password (Backend -> Firebase Auth -> Custom Token)
+      const apiRes = await loginWithUsernameApi(identifier, password);
+      if (apiRes.ok && apiRes.customToken && apiRes.user) {
+        await signInWithCustomToken(auth, apiRes.customToken);
+        completeLoginSuccess(apiRes.user);
+        return;
+      }
 
-      if (verifyRes.status === 'not_registered') {
-        logAuthDebug('password_login_rejected_not_registered', {
-          uidPrefix: cred.user.uid.slice(0, 8),
-          email: maskEmailForLog(normalizedEmail)
+      const apiStatus = apiRes.status ?? 500;
+      const apiMessage = apiRes.message || 'Username atau kata sandi tidak valid.';
+
+      // Explicit rejection from backend (invalid username, wrong password, or inactive account)
+      if (apiStatus === 401 || apiStatus === 403 || apiStatus === 400 || apiStatus === 429) {
+        setErrorMsg(apiMessage);
+        return;
+      }
+
+      // Fallback ONLY for valid email+password when Admin SDK IAM is not yet enabled on preview host
+      if (identifier.includes('@') && (apiRes.code === 'ADMIN_IAM_REQUIRED' || apiStatus >= 500)) {
+        const normalizedEmail = identifier.toLowerCase();
+        const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+        if (!cred.user.emailVerified) {
+          setNeedsVerification(true);
+          setInfoMsg(
+            `Email ${cred.user.email} belum terverifikasi. Aturan keamanan Firestore mewajibkan verifikasi email terlebih dahulu.`
+          );
+          return;
+        }
+
+        const verifyRes = await verifyRegisteredUserInFirestore({
+          firebaseUser: cred.user
         });
-        await signOut(auth);
-        setErrorMsg(
-          `Akses ditolak: Email ${normalizedEmail} terautentikasi di Firebase Auth, tetapi belum terdaftar pada database Master User (master_users) LSP UNINDRA. Hubungi Administrator LSP.`
-        );
+
+        if (verifyRes.status === 'not_registered') {
+          const pendingReg = getPendingSelfRegistration(cred.user.email);
+          if (pendingReg) {
+            const regRes = await registerAuthUserToMasterUsers({
+              firebaseUser: cred.user,
+              fullName: pendingReg.name
+            });
+            if (regRes.status === 'inactive') {
+              await signOut(auth);
+              setErrorMsg(
+                'Akun ini berstatus Nonaktif di sistem LSP. Hubungi Administrator LSP untuk mengaktifkan kembali.'
+              );
+              return;
+            }
+            completeLoginSuccess(regRes.user);
+            return;
+          }
+
+          await signOut(auth);
+          setErrorMsg(
+            `Akses ditolak: Email ${(cred.user.email || normalizedEmail).toLowerCase()} belum terdaftar di database Master User (master_users). Hubungi Administrator LSP.`
+          );
+          return;
+        }
+
+        if (verifyRes.status === 'inactive') {
+          await signOut(auth);
+          setErrorMsg(
+            'Akun ini berstatus Nonaktif di sistem LSP. Hubungi Administrator LSP untuk mengaktifkan kembali.'
+          );
+          return;
+        }
+
+        completeLoginSuccess(verifyRes.user);
         return;
       }
 
-      if (verifyRes.status === 'inactive') {
-        logAuthDebug('password_login_rejected_inactive', {
-          uidPrefix: cred.user.uid.slice(0, 8),
-          role: verifyRes.user.role
-        });
-        await signOut(auth);
-        setErrorMsg(
-          'Akun Anda berstatus Nonaktif di sistem LSP UNINDRA. Hubungi Administrator LSP untuk mengaktifkan kembali.'
-        );
-        return;
-      }
-
-      logAuthDebug('password_login_success', {
-        uidPrefix: cred.user.uid.slice(0, 8),
-        role: verifyRes.user.role
-      });
-      onLoginSuccess(verifyRes.user);
+      setErrorMsg(apiMessage);
     } catch (err) {
       setErrorMsg(mapFirebaseAuthError(err));
     } finally {
@@ -195,9 +272,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   };
 
   /**
-   * METHOD 1: Google Account Sign-In
+   * METHOD A: Google Account Sign-In
    * - Authenticates with Firebase Auth GoogleAuthProvider.
-   * - Checks Firestore master_users by uid/email and enforces active status.
+   * - Checks Firestore master_users by email/uid and enforces is_active.
    * - STRICTLY rejects unregistered Google accounts (NEVER auto-creates an LSP account).
    */
   const handleGoogleSignIn = async () => {
@@ -206,54 +283,64 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setNeedsVerification(false);
     setIsLoading(true);
 
-    logAuthDebug('google_login_attempt', {});
     try {
       await setPersistence(
         auth,
         rememberMe ? browserLocalPersistence : browserSessionPersistence
       );
       const cred = await signInWithPopup(auth, googleAuthProvider);
+      const idToken = await cred.user.getIdToken();
       const blockedEmail = (cred.user.email || '').toLowerCase();
 
+      const backendVerify = await verifyGoogleAccountWithBackend(idToken);
+      if (backendVerify.status === 'ok') {
+        completeLoginSuccess(backendVerify.user);
+        return;
+      }
+
+      if (backendVerify.status === 'not_registered') {
+        await signOut(auth);
+        setErrorMsg(
+          backendVerify.message ||
+            `Akses ditolak: Email Google ${blockedEmail} belum terdaftar pada akun LSP UNINDRA. Hubungi Administrator untuk mendaftarkan email Anda ke sistem.`
+        );
+        return;
+      }
+
+      if (backendVerify.status === 'inactive') {
+        await signOut(auth);
+        setErrorMsg(
+          backendVerify.message ||
+            'Akun ini berstatus Nonaktif di sistem LSP. Hubungi Administrator LSP untuk mengaktifkan kembali.'
+        );
+        return;
+      }
+
+      // If backend IAM is not yet enabled or initial bootstrap admin is needed, verify strictly against Firestore
       const verifyRes = await verifyRegisteredUserInFirestore({
         firebaseUser: cred.user
       });
 
       if (verifyRes.status === 'not_registered') {
-        logAuthDebug('google_login_rejected_not_registered', {
-          uidPrefix: cred.user.uid.slice(0, 8),
-          email: maskEmailForLog(blockedEmail)
-        });
         await signOut(auth);
         setErrorMsg(
-          `Akun Google Anda (${blockedEmail}) belum terdaftar di sistem LSP UNINDRA. Silakan hubungi administrator.`
+          `Akses ditolak: Email Google ${blockedEmail} belum terdaftar di database Master User (master_users). Akun Google baru tidak otomatis dibuatkan akun LSP.`
         );
         return;
       }
 
       if (verifyRes.status === 'inactive') {
-        logAuthDebug('google_login_rejected_inactive', {
-          uidPrefix: cred.user.uid.slice(0, 8),
-          role: verifyRes.user.role
-        });
         await signOut(auth);
         setErrorMsg(
-          'Akun Anda berstatus Nonaktif di sistem LSP UNINDRA. Hubungi Administrator LSP untuk mengaktifkan kembali.'
+          'Akun ini berstatus Nonaktif di sistem LSP. Hubungi Administrator LSP untuk mengaktifkan kembali.'
         );
         return;
       }
 
-      logAuthDebug('google_login_success', {
-        uidPrefix: cred.user.uid.slice(0, 8),
-        role: verifyRes.user.role
-      });
-      onLoginSuccess(verifyRes.user);
+      completeLoginSuccess(verifyRes.user);
     } catch (err) {
       try {
-        if (
-          auth.currentUser &&
-          auth.currentUser.email?.toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL
-        ) {
+        if (auth.currentUser && auth.currentUser.email?.toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL) {
           await signOut(auth);
         }
       } catch {
@@ -269,19 +356,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     e.preventDefault();
     setErrorMsg('');
     setInfoMsg('');
-    const candidate = identifierInput.trim().toLowerCase();
-    if (!candidate || !candidate.includes('@')) {
+    const resolvedEmail = resolveEmailForReset(emailInput);
+    if (!resolvedEmail || !resolvedEmail.includes('@')) {
       setErrorMsg(
-        'Masukkan alamat email terdaftar Anda pada kolom di atas terlebih dahulu, lalu klik Lupa Password.'
+        'Masukkan alamat email akun Anda terlebih dahulu pada kolom Username (NIK/NPM/MET), lalu klik Lupa Password.'
       );
       return;
     }
     setIsLoading(true);
     try {
-      await sendPasswordResetEmail(auth, candidate);
-      logAuthDebug('password_reset_sent', { email: maskEmailForLog(candidate) });
+      await sendPasswordResetEmail(auth, resolvedEmail);
       setInfoMsg(
-        `Tautan reset kata sandi telah dikirimkan melalui Firebase ke ${candidate}. Silakan periksa inbox/spam Anda.`
+        `Tautan reset kata sandi telah dikirimkan melalui Firebase ke ${resolvedEmail}. Silakan periksa inbox/spam Anda.`
       );
     } catch (err) {
       setErrorMsg(mapFirebaseAuthError(err));
@@ -340,11 +426,66 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </p>
           </div>
 
-          {/* Login Form */}
+          {/* Role Context Switcher */}
+          <div className="bg-gray-100 p-1 rounded-2xl grid grid-cols-4 gap-1">
+            {(['admin', 'adminTUK', 'asesor', 'asesi'] as Role[]).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => handleRoleSelect(r)}
+                className={`py-2 text-[11px] font-bold rounded-xl transition-all ${
+                  selectedRole === r
+                    ? 'bg-[#0D6EFD] text-white shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                {r === 'adminTUK'
+                  ? 'Admin TUK'
+                  : roleLabels[r] === 'Administrator'
+                    ? 'Admin'
+                    : roleLabels[r]}
+              </button>
+            ))}
+          </div>
+
+          {/* Auth Mode Tabs (Login / Daftar) */}
+          <div className="flex items-center justify-between border-b border-gray-100 pb-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setErrorMsg('');
+                setInfoMsg('');
+              }}
+              className={`font-bold pb-1 transition-colors ${
+                authMode === 'login'
+                  ? 'text-[#0D6EFD] border-b-2 border-[#0D6EFD]'
+                  : 'text-gray-400 hover:text-gray-700'
+              }`}
+            >
+              Masuk Akun Terdaftar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setErrorMsg('');
+                setInfoMsg('');
+              }}
+              className={`font-bold pb-1 flex items-center gap-1 transition-colors ${
+                authMode === 'register'
+                  ? 'text-[#0D6EFD] border-b-2 border-[#0D6EFD]'
+                  : 'text-gray-400 hover:text-gray-700'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Daftar Akun Baru
+            </button>
+          </div>
+
+          {/* Login / Register Form */}
           <form onSubmit={handleSubmit} className="space-y-4">
             {errorMsg && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium rounded-xl flex items-start gap-2 leading-relaxed">
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium rounded-xl space-y-2">
                 <p>{errorMsg}</p>
               </div>
             )}
@@ -368,18 +509,46 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
             )}
 
+            {authMode === 'register' && (
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Nama Lengkap Sesuai Identitas
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-gray-400 absolute left-3.5 top-3.5" />
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Contoh: Rizky Pratama Kurniawan"
+                    className="w-full pl-10 pr-4 py-2.5 text-xs bg-gray-50 border border-gray-300 rounded-xl focus:outline-none focus:border-[#0D6EFD] focus:bg-white"
+                  />
+                </div>
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
-                Username (NIK/NPM/MET) / Email Terdaftar
+                {authMode === 'register'
+                  ? 'Email Pendaftaran Baru'
+                  : 'Username (NIK/NPM/MET)'}
               </label>
               <div className="relative">
-                <User className="w-4 h-4 text-gray-400 absolute left-3.5 top-3.5" />
+                {authMode === 'register' ? (
+                  <Mail className="w-4 h-4 text-gray-400 absolute left-3.5 top-3.5" />
+                ) : (
+                  <User className="w-4 h-4 text-gray-400 absolute left-3.5 top-3.5" />
+                )}
                 <input
                   type="text"
-                  value={identifierInput}
-                  onChange={(e) => setIdentifierInput(e.target.value)}
-                  placeholder="nama@unindra.ac.id / gmail.com atau Username"
-                  autoComplete="username"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder={
+                    authMode === 'register'
+                      ? 'nama@unindra.ac.id / gmail.com'
+                      : 'Contoh: admin.lsp / 202243500123 / MET.000.003412 2022'
+                  }
+                  autoComplete={authMode === 'register' ? 'email' : 'username'}
                   className="w-full pl-10 pr-4 py-2.5 text-xs bg-gray-50 border border-gray-300 rounded-xl focus:outline-none focus:border-[#0D6EFD] focus:bg-white"
                 />
               </div>
@@ -396,7 +565,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimal 6 karakter"
-                  autoComplete="current-password"
+                  autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
                   className="w-full pl-10 pr-10 py-2.5 text-xs bg-gray-50 border border-gray-300 rounded-xl focus:outline-none focus:border-[#0D6EFD] focus:bg-white"
                 />
                 <button
@@ -438,7 +607,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               ) : (
                 <KeyRound className="w-4 h-4" />
               )}
-              Masuk Sistem LSP
+              {authMode === 'register'
+                ? 'Daftar Akun Email Baru'
+                : `Masuk Sistem ${roleLabels[selectedRole]}`}
             </button>
 
             <div className="relative flex py-1 items-center">
@@ -480,11 +651,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           {/* Dual Auth Info Box */}
           <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-xl text-[11px] text-blue-900 space-y-1.5">
             <p className="font-bold flex items-center gap-1 text-blue-800">
-              <ShieldCheck className="w-3.5 h-3.5 text-blue-600" /> Autentikasi Terintegrasi Firebase:
+              <ShieldCheck className="w-3.5 h-3.5 text-blue-600" /> Dual Authentication Terintegrasi Firebase:
             </p>
-            <p className="text-blue-700 leading-relaxed">
-              Hak akses dan role (Admin, Admin TUK, Asesor, Asesi, Admin LSP) ditentukan otomatis dari data akun aktif Anda di Firestore{' '}
-              <code className="px-1 py-0.5 bg-white/80 rounded font-mono font-bold">master_users</code>. Gunakan <strong>Akun Google</strong> atau <strong>Email + Password</strong> yang terdaftar aktif.
+            <p className="text-blue-700">
+              Masuk menggunakan <strong>Username (NIK/NPM/MET) + Password</strong> (password awal akun baru: <code className="px-1 py-0.5 bg-white/80 rounded font-mono font-bold">lsp123</code>) atau gunakan <strong>Akun Google</strong> yang emailnya sudah terdaftar aktif di <strong>Master User</strong>.
             </p>
             {onOpenManualBook && (
               <button

@@ -10,8 +10,6 @@ export interface User {
   name: string;
   username: string;
   email: string;
-  nik?: string;
-  npm?: string;
   role: Role;
   role_id?: RoleId;
   is_active?: boolean;

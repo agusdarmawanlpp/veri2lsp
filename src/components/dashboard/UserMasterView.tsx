@@ -211,7 +211,9 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
     e.preventDefault();
     const cleanUsername = formState.username.trim();
     if (!cleanUsername || !formState.name.trim()) return;
-    const resolvedEmail = formState.email.trim().toLowerCase();
+    const resolvedEmail = (
+      formState.email.trim() || `${cleanUsername.replace(/[^a-zA-Z0-9._-]/g, '.')}@unindra.ac.id`
+    ).toLowerCase();
     const nextRoleId = getRoleIdFromRole(formState.role);
     const nextIsActive = formState.status === 'Aktif';
 
@@ -1010,15 +1012,13 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Alamat Email <span className="text-slate-400 font-normal">(Opsional / Google Login)</span>
-                  </label>
+                  <label className="block font-semibold text-slate-700 mb-1">Alamat Email</label>
                   <input
                     type="email"
+                    required={modalMode === 'add'}
                     disabled={modalMode === 'detail'}
                     value={formState.email}
                     onChange={(e) => setFormState({ ...formState, email: e.target.value })}
-                    placeholder="Kosongkan jika login hanya pakai Username"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg disabled:bg-slate-100"
                   />
                 </div>
