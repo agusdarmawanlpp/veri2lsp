@@ -22,7 +22,7 @@ import {
   Check,
   RotateCcw
 } from 'lucide-react';
-import { Asesi, JadwalUji, TUK, User } from '../../types';
+import { Asesi, JadwalUji, SkemaSertifikasi, TUK, User } from '../../types';
 import { INITIAL_ASESI } from '../../data/mockData';
 import {
   ASESI_XLS_HEADERS,
@@ -42,6 +42,7 @@ interface AsesiMasterViewProps {
   asesiList: Asesi[];
   setAsesiList: React.Dispatch<React.SetStateAction<Asesi[]>>;
   tukList: TUK[];
+  skemaList?: SkemaSertifikasi[];
   userList?: User[];
   autoCreateAsesiUser?: boolean;
   onSyncAsesiUsers?: () => number;
@@ -55,6 +56,7 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
   asesiList,
   setAsesiList,
   tukList,
+  skemaList = [],
   userList = [],
   autoCreateAsesiUser = true,
   onSyncAsesiUsers,
@@ -92,6 +94,9 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
   const [crudModalOpen, setCrudModalOpen] = useState(false);
   const [crudMode, setCrudMode] = useState<'add' | 'edit' | 'detail'>('add');
   const [selectedAsesi, setSelectedAsesi] = useState<Asesi | null>(null);
+  const activeSkemas = skemaList.filter((s) => s.status === 'Aktif');
+  const defaultActiveSkema = activeSkemas[0] || skemaList[0];
+
   const emptyFormState = {
     no: '',
     nama: '',
@@ -99,6 +104,8 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
     phone: '',
     email: '',
     fotoUrl: '',
+    skemaId: defaultActiveSkema?.id || 'SKM-001',
+    namaSkema: defaultActiveSkema?.namaSkema || 'LSP P1 UNINDRA',
     lsp: 'LSP P1 UNINDRA',
     statusVerifikasi: 'Terverifikasi',
     asesorPenguji: '',
@@ -160,7 +167,7 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
   const handleFileSelected = async (file: File) => {
     setImportError('');
     try {
-      const parsed = await parseAsesiExcelFile(file);
+      const parsed = await parseAsesiExcelFile(file, skemaList);
       setImportedPreview(parsed);
       setImportFileName(file.name);
       setImportModalOpen(true);
@@ -227,6 +234,8 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
       phone: '',
       email: '',
       fotoUrl: '',
+      skemaId: defaultActiveSkema?.id || 'SKM-001',
+      namaSkema: defaultActiveSkema?.namaSkema || 'LSP P1 UNINDRA',
       lsp: 'LSP P1 UNINDRA',
       statusVerifikasi: 'Terverifikasi',
       asesorPenguji: uniqueAsesors[0] || 'Dr. Ir. Hendra Saputra, M.T.',
@@ -250,6 +259,8 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
       phone: row.phone || '',
       email: row.email || '',
       fotoUrl: row.fotoUrl || '',
+      skemaId: row.skemaId || defaultActiveSkema?.id || 'SKM-001',
+      namaSkema: row.namaSkema || row.lsp || defaultActiveSkema?.namaSkema || 'LSP P1 UNINDRA',
       lsp: row.lsp || row.namaSkema || 'LSP P1 UNINDRA',
       statusVerifikasi: row.statusVerifikasi || row.statusAPL01 || 'Terverifikasi',
       asesorPenguji: row.asesorPenguji || '',
@@ -273,6 +284,8 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
       phone: row.phone || '',
       email: row.email || '',
       fotoUrl: row.fotoUrl || '',
+      skemaId: row.skemaId || '',
+      namaSkema: row.namaSkema || row.lsp || '',
       lsp: row.lsp || row.namaSkema || 'LSP P1 UNINDRA',
       statusVerifikasi: row.statusVerifikasi || row.statusAPL01 || 'Terverifikasi',
       asesorPenguji: row.asesorPenguji || '',
@@ -344,6 +357,7 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
             : 'Terverifikasi';
 
     if (crudMode === 'add') {
+      const matchedSkema = skemaList.find((s) => s.id === formState.skemaId);
       const newAsesi: Asesi = {
         id: `ASI-${Date.now()}`,
         no: Number(formState.no) || asesiList.length + 1,
@@ -353,8 +367,8 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
         email: formState.email,
         phone: formState.phone,
         prodi: formState.pendidikan || 'Umum',
-        skemaId: 'SKM-001',
-        namaSkema: formState.lsp || 'LSP P1 UNINDRA',
+        skemaId: matchedSkema?.id || formState.skemaId || 'SKM-001',
+        namaSkema: matchedSkema?.namaSkema || formState.namaSkema || formState.lsp || 'LSP P1 UNINDRA',
         lsp: formState.lsp,
         statusAPL01: mappedStatus,
         statusVerifikasi: formState.statusVerifikasi,
@@ -374,6 +388,7 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
         `Data asesi baru berhasil ditambahkan & akun user otomatis dibuat! Username: ${generatedUsername} | Peran: ASESI | Password: ${DEFAULT_ASESI_PASSWORD}`
       );
     } else if (crudMode === 'edit' && selectedAsesi) {
+      const matchedSkema = skemaList.find((s) => s.id === formState.skemaId);
       setAsesiList(
         asesiList.map((item) =>
           item.id === selectedAsesi.id
@@ -386,8 +401,9 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
                 phone: formState.phone,
                 email: formState.email,
                 fotoUrl: formState.fotoUrl || undefined,
+                skemaId: matchedSkema?.id || formState.skemaId || item.skemaId,
+                namaSkema: matchedSkema?.namaSkema || formState.namaSkema || formState.lsp || item.namaSkema,
                 lsp: formState.lsp,
-                namaSkema: formState.lsp || item.namaSkema,
                 statusVerifikasi: formState.statusVerifikasi,
                 statusAPL01: mappedStatus,
                 asesorPenguji: formState.asesorPenguji,
@@ -790,7 +806,10 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
                         )}
                       </td>
                       <td className="py-3 px-3 font-medium whitespace-nowrap">
-                        {row.lsp || row.namaSkema || '-'}
+                        <div>{row.namaSkema || row.lsp || '-'}</div>
+                        {row.lsp && row.namaSkema && row.lsp !== row.namaSkema && (
+                          <div className="text-[10px] text-gray-500">{row.lsp}</div>
+                        )}
                       </td>
                       <td className="py-3 px-3">
                         <select
@@ -1210,6 +1229,45 @@ export const AsesiMasterView: React.FC<AsesiMasterViewProps> = ({
                     placeholder="https://..."
                     className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl disabled:bg-gray-100"
                   />
+                </div>
+                <div>
+                  <label className="block font-semibold text-gray-700 mb-1">Skema Sertifikasi (Aktif)</label>
+                  {skemaList.length > 0 ? (
+                    <select
+                      disabled={crudMode === 'detail'}
+                      value={formState.skemaId}
+                      onChange={(e) => {
+                        const chosen = skemaList.find((s) => s.id === e.target.value);
+                        setFormState({
+                          ...formState,
+                          skemaId: e.target.value,
+                          namaSkema: chosen?.namaSkema || formState.namaSkema
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl disabled:bg-gray-100"
+                    >
+                      {skemaList
+                        .filter(
+                          (s) =>
+                            s.status === 'Aktif' ||
+                            (crudMode !== 'add' && s.id === formState.skemaId)
+                        )
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.kodeSkema ? `${s.kodeSkema} — ${s.namaSkema}` : s.namaSkema}
+                            {s.status === 'Nonaktif' ? ' (Nonaktif - Arsip)' : ''}
+                          </option>
+                        ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      disabled={crudMode === 'detail'}
+                      value={formState.namaSkema}
+                      onChange={(e) => setFormState({ ...formState, namaSkema: e.target.value })}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl disabled:bg-gray-100"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-gray-700 mb-1">LSP</label>

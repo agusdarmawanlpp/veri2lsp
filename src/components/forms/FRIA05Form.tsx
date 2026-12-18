@@ -8,7 +8,6 @@ import React, {
   useRef,
   useState
 } from 'react';
-import { onAuthStateChanged, signInWithPopup, User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
   Award,
@@ -33,7 +32,6 @@ import {
   Trash2,
   XCircle
 } from 'lucide-react';
-import { auth, googleAuthProvider } from '../../firebase';
 import { INITIAL_SKEMA } from '../../data/mockData';
 import {
   APL01Data,
@@ -42,6 +40,7 @@ import {
   IA05BankQuestion,
   IA05ExamAttempt,
   IA05ExamKeyBundle,
+  IA05ExamKeyItem,
   IA05ExamPackage,
   IA05QuestionType,
   IA05SafeExamQuestion,
@@ -66,8 +65,15 @@ import {
   subscribeIA05Exams
 } from '../../utils/ia05Firestore';
 import { exportIa05Pdf } from '../../utils/ia05PdfExport';
+import {
+  getAuthenticatedUser,
+  isSheetsSessionActive,
+  subscribeAuthSession
+} from '../../utils/sheetsApiClient';
 import { SignaturePad } from '../common/SignaturePad';
 import { SweetAlert } from '../common/SweetAlert';
+import { getSkemasForRole } from '../../utils/skemaAccess';
+import type { Asesor, AsesorSkemaRelation } from '../../types';
 
 interface FRIA05FormProps {
   currentUser?: User | null;
@@ -75,6 +81,8 @@ interface FRIA05FormProps {
   skemaList?: SkemaSertifikasi[];
   masterMukList?: MasterMUK[];
   asesiList?: Asesi[];
+  asesorList?: Asesor[];
+  asesorSkemaList?: AsesorSkemaRelation[];
   jadwalList?: JadwalUji[];
 }
 
@@ -182,8 +190,11 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
     }
   }, [isAsesiRole]);
 
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
-  const [isConnectingAuth, setIsConnectingAuth] = useState(false);
+  const [sessionUser, setSessionUser] = useState<User | null>(() => getAuthenticatedUser());
+  const activeSessionReady = Boolean(sessionUser || isSheetsSessionActive());
+  const activeUid = sessionUser?.id || currentUser?.id || '';
+  const activeEmail = sessionUser?.email || currentUser?.email || '';
+
   const [firestoreError, setFirestoreError] = useState<string>('');
 
   const [bankQuestions, setBankQuestions] = useState<IA05BankQuestion[]>([]);
@@ -191,8 +202,8 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
   const [attempts, setAttempts] = useState<IA05ExamAttempt[]>([]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setFirebaseUser(u);
+    const unsub = subscribeAuthSession((u) => {
+      setSessionUser(u);
       if (!u) {
         setBankQuestions([]);
         setExams([]);
@@ -203,15 +214,15 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!activeSessionReady) return;
     setFirestoreError('');
     const unsubs: (() => void)[] = [];
 
     if (!isAsesiRole) {
       unsubs.push(
         subscribeIA05BankQuestions(
-          firebaseUser.uid,
-          firebaseUser.email,
+          activeUid,
+          activeEmail,
           setBankQuestions,
           (err) => setFirestoreError(err.message)
         )
@@ -220,14 +231,14 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
 
     unsubs.push(
       subscribeIA05Exams(
-        firebaseUser.uid,
-        firebaseUser.email,
+        activeUid,
+        activeEmail,
         setExams,
         (err) => setFirestoreError(err.message)
       ),
       subscribeIA05Attempts(
-        firebaseUser.uid,
-        firebaseUser.email,
+        activeUid,
+        activeEmail,
         setAttempts,
         (err) => setFirestoreError(err.message)
       )
@@ -236,19 +247,7 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [firebaseUser, isAsesiRole]);
-
-  const handleConnectGoogle = async () => {
-    setIsConnectingAuth(true);
-    try {
-      await signInWithPopup(auth, googleAuthProvider);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk ke Google Auth';
-      await SweetAlert.fire('Autentikasi Gagal', msg, 'error');
-    } finally {
-      setIsConnectingAuth(false);
-    }
-  };
+  }, [activeSessionReady, activeUid, activeEmail, isAsesiRole]);
 
   // Master MUK & Skema context
   const [selectedSkemaId, setSelectedSkemaId] = useState<string>(
@@ -367,8 +366,8 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
 
   const handleSaveBankQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser) {
-      await SweetAlert.fire('Login Diperlukan', 'Hubungkan akun Google terlebih dahulu untuk menyimpan Bank Soal.', 'warning');
+    if (!activeSessionReady || !activeUid) {
+      await SweetAlert.fire('Login Diperlukan', 'Silakan login terlebih dahulu untuk menyimpan Bank Soal.', 'warning');
       return;
     }
     if (!activeSkema || !activeUnit) {
@@ -425,7 +424,7 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
         bobot: Math.max(1, Math.min(100, Number(qBobot) || 10)),
         tingkatKesulitan: qKesulitan
       };
-      await saveIA05BankQuestion(questionPayload, firebaseUser.uid, existsInDb);
+      await saveIA05BankQuestion(questionPayload, activeUid);
       resetQuestionEditor();
       await SweetAlert.fire('Tersimpan', 'Butir soal FR.IA.05 berhasil disimpan ke Bank Soal.', 'success');
     } catch (err) {
@@ -437,8 +436,8 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
   };
 
   const handleGenerateStarterQuestions = async () => {
-    if (!firebaseUser) {
-      await SweetAlert.fire('Login Diperlukan', 'Hubungkan akun Google terlebih dahulu.', 'warning');
+    if (!activeSessionReady || !activeUid) {
+      await SweetAlert.fire('Login Diperlukan', 'Silakan login terlebih dahulu.', 'warning');
       return;
     }
     if (!activeSkema || !activeUnit) return;
@@ -550,7 +549,7 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
     setIsSavingQuestion(true);
     try {
       for (const item of starters) {
-        await saveIA05BankQuestion(item, firebaseUser.uid, false);
+        await saveIA05BankQuestion(item, activeUid);
       }
       await SweetAlert.fire(
         '4 Draft Soal Dibuat',
@@ -650,8 +649,8 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
 
   const handleSaveExamPackage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser) {
-      await SweetAlert.fire('Login Diperlukan', 'Hubungkan akun Google terlebih dahulu.', 'warning');
+    if (!activeSessionReady || !activeUid) {
+      await SweetAlert.fire('Login Diperlukan', 'Silakan login terlebih dahulu.', 'warning');
       return;
     }
     if (!activeSkema) return;
@@ -665,8 +664,32 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
     }
 
     const jadwal = jadwalList.find((j) => j.id === examJadwalId) || jadwalList[0];
-    const existsInDb = Boolean(editingExamId && exams.some((ex) => ex.id === editingExamId));
     const examId = editingExamId || sanitizeSafeId(`EXAM_IA05_${Date.now()}`, `EXAM_${Date.now()}`);
+
+    const safeQuestions: IA05SafeExamQuestion[] = selectedExamBankObjects.map((q) => ({
+      id: q.id,
+      unitId: q.unitId,
+      kodeUnit: q.kodeUnit,
+      judulUnit: q.judulUnit,
+      elemenId: q.elemenId,
+      kodeElemen: q.kodeElemen,
+      kukId: q.kukId,
+      kodeKuk: q.kodeKuk,
+      deskripsiKuk: q.deskripsiKuk,
+      tipe: q.tipe,
+      pertanyaan: q.pertanyaan,
+      opsiList: q.opsiList,
+      bobot: q.bobot,
+      tingkatKesulitan: q.tingkatKesulitan
+    }));
+
+    const keyItems: IA05ExamKeyItem[] = selectedExamBankObjects.map((q) => ({
+      questionId: q.id,
+      tipe: q.tipe,
+      kunciJawaban: q.kunciJawaban,
+      rubrikUraian: q.rubrikUraian,
+      bobot: q.bobot
+    }));
 
     const pkg: IA05ExamPackage = {
       id: examId,
@@ -686,14 +709,18 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
       passingGrade: Math.max(0, Math.min(100, Number(examPassingGrade) || 70)),
       acakSoal: examAcakSoal,
       status: examStatus,
-      questions: [],
-      totalSoal: selectedExamBankObjects.length,
+      questions: safeQuestions,
+      totalSoal: safeQuestions.length,
       totalBobot: packageTotalBobot
     };
 
     setIsSavingExam(true);
     try {
-      await saveIA05ExamPackageWithKeys(pkg, selectedExamBankObjects, firebaseUser.uid, existsInDb);
+      await saveIA05ExamPackageWithKeys({
+        exam: pkg,
+        keys: keyItems,
+        ownerUid: activeUid
+      });
       resetExamBuilder();
       await SweetAlert.fire(
         'Paket Ujian Tersimpan',
@@ -808,21 +835,21 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
   );
 
   const handleStartOrResumeExam = async (exam: IA05ExamPackage) => {
-    if (!firebaseUser) {
-      await SweetAlert.fire('Login Diperlukan', 'Hubungkan akun Google terlebih dahulu untuk memulai ujian berbasis server.', 'warning');
+    if (!activeSessionReady || !activeUid) {
+      await SweetAlert.fire('Login Diperlukan', 'Silakan login terlebih dahulu untuk memulai ujian berbasis server.', 'warning');
       return;
     }
     setIsStartingExam(true);
     try {
       const existing = attempts.find(
-        (a) => a.examId === exam.id && a.asesiUid === firebaseUser.uid && a.asesiId === activeAsesiId
-      ) || attempts.find((a) => a.examId === exam.id && a.asesiUid === firebaseUser.uid);
+        (a) => a.examId === exam.id && a.asesiUid === activeUid && a.asesiId === activeAsesiId
+      ) || attempts.find((a) => a.examId === exam.id && a.asesiUid === activeUid);
 
       const started = await startIA05AttemptWithServerTimer({
         exam,
         asesiId: activeAsesiId,
         asesiName: activeAsesiName,
-        asesiUid: firebaseUser.uid,
+        asesiUid: activeUid,
         existingAttempt: existing
       });
 
@@ -858,7 +885,7 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
     }
   };
 
-  // Sync live attempt updates from Firestore if graded externally
+  // Sync live attempt updates from Google Sheets if graded externally
   useEffect(() => {
     if (!activeAttempt) return;
     const latest = attempts.find((a) => a.id === activeAttempt.id);
@@ -998,7 +1025,7 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
   );
 
   useEffect(() => {
-    if (isAsesiRole || !selectedAttempt || !selectedAttemptExam || !firebaseUser) {
+    if (isAsesiRole || !selectedAttempt || !selectedAttemptExam || !activeSessionReady) {
       setLoadedKeyBundle(null);
       return;
     }
@@ -1039,7 +1066,7 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isAsesiRole, selectedAttempt, selectedAttemptExam, firebaseUser]);
+  }, [isAsesiRole, selectedAttempt, selectedAttemptExam, activeSessionReady]);
 
   const gradingSummary = useMemo(() => {
     if (!selectedAttemptExam) {
@@ -1165,21 +1192,16 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {firebaseUser ? (
+            {activeSessionReady ? (
               <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
                 <Cloud className="w-4 h-4 text-emerald-600" />
-                <span>Terhubung: {firebaseUser.email}</span>
+                <span>Google Sheets Terhubung: {activeEmail || activeUid}</span>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={handleConnectGoogle}
-                disabled={isConnectingAuth}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0D6EFD] hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-60"
-              >
-                <CloudOff className="w-4 h-4" />
-                <span>{isConnectingAuth ? 'Menghubungkan...' : 'Hubungkan Akun Google (Database)'}</span>
-              </button>
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold">
+                <CloudOff className="w-4 h-4 text-amber-600" />
+                <span>Login Diperlukan untuk Sinkronisasi</span>
+              </div>
             )}
           </div>
         </div>
@@ -2349,10 +2371,10 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
                     const existingAttempt = attempts.find(
                       (a) =>
                         a.examId === ex.id &&
-                        firebaseUser &&
-                        a.asesiUid === firebaseUser.uid &&
+                        activeUid &&
+                        a.asesiUid === activeUid &&
                         a.asesiId === activeAsesiId
-                    ) || attempts.find((a) => a.examId === ex.id && firebaseUser && a.asesiUid === firebaseUser.uid);
+                    ) || attempts.find((a) => a.examId === ex.id && activeUid && a.asesiUid === activeUid);
 
                     return (
                       <div
@@ -2730,8 +2752,21 @@ const FRIA05FormContent: React.FC<FRIA05FormProps> = ({
   );
 };
 
-export const FRIA05Form: React.FC<FRIA05FormProps> = (props) => (
-  <IA05ErrorBoundary>
-    <FRIA05FormContent {...props} />
-  </IA05ErrorBoundary>
-);
+export const FRIA05Form: React.FC<FRIA05FormProps> = (props) => {
+  const baseList = props.skemaList && props.skemaList.length > 0 ? props.skemaList : INITIAL_SKEMA;
+  const scopedSkemaList = useMemo(() => {
+    const res = getSkemasForRole(
+      baseList,
+      props.currentUser,
+      props.asesorList || [],
+      props.asesorSkemaList || []
+    );
+    return res.length > 0 ? res : baseList;
+  }, [baseList, props.currentUser, props.asesorList, props.asesorSkemaList]);
+
+  return (
+    <IA05ErrorBoundary>
+      <FRIA05FormContent {...props} skemaList={scopedSkemaList} />
+    </IA05ErrorBoundary>
+  );
+};

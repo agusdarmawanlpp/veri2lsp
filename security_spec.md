@@ -13,8 +13,9 @@
   - `list` is strictly scoped to `ownerUid == request.auth.uid || email == request.auth.token.email || isBootstrappedAdmin()`.
 - **PII Isolation (`/master_asesi`, `/master_asesor`, `/sertifikat_records`)**:
   - Never readable via blanket `isSignedIn()` queries. `list` & `get` strictly scope to `ownerUid == request.auth.uid`, matching user `email`, assigned `asesorEmail`, or `isAdmin()` / `isBootstrappedAdmin()`.
-- **Catalog & Public Directory Collections (`/master_skema`, `/master_muk`, `/master_tuk`, `/jadwal_uji`, `/public_asesor_directory`)**:
+- **Catalog & Public Directory Collections (`/master_skema`, `/master_muk`, `/master_tuk`, `/jadwal_uji`, `/public_asesor_directory`, `/app_settings`)**:
   - `get`/`list` scoped to active/published catalog state or `ownerUid` or Admin.
+  - `/master_skema` (`status == 'Aktif'`), `/public_asesor_directory` (`isPublicDirectory == true`), and `/app_settings` (`isPublicConfig == true && settingType in ['lsp_profile', 'public_stats']`) expose strictly zero-PII catalog and aggregate integer count summaries (`asesiCount`, `asesorCount`, `skemaCount`, `sertifikatCount`) for the public landing page.
   - `/public_asesor_directory` is a strict zero-PII split collection mirrored from `/master_asesor` containing only public MET directory fields (`nama`, `nomerMet`, `fotoUrl`, `kategori`, skema, status); mutations restricted to Admin (or matching verified Asesor on own record without status tamper).
   - `master_skema` & `master_tuk` mutations restricted to Admin / Admin TUK; `master_muk` & `jadwal_uji` mutations restricted to Admin / Admin TUK / Asesor role.
   - `jadwal_uji` nested `asesiList` strips PII (`phone`, `nik`, `email`) and bounds size <= 100.

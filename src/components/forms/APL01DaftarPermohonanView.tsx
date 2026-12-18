@@ -39,11 +39,14 @@ import {
   exportApl01ArchivePdf
 } from '../../utils/apl01PdfExport';
 import { SweetAlert } from '../common/SweetAlert';
+import { getSkemasForRole } from '../../utils/skemaAccess';
+import type { AsesorSkemaRelation } from '../../types';
 
 interface APL01DaftarPermohonanViewProps {
   submissions: APL01Data[];
   skemaList: SkemaSertifikasi[];
   asesorList: Asesor[];
+  asesorSkemaList?: AsesorSkemaRelation[];
   currentUser?: User | null;
   onSaveValidation: (updated: APL01Data) => void;
   onDeleteSubmission?: (id: string) => void;
@@ -105,10 +108,15 @@ export const APL01DaftarPermohonanView: React.FC<APL01DaftarPermohonanViewProps>
   submissions,
   skemaList,
   asesorList,
+  asesorSkemaList = [],
   currentUser,
   onSaveValidation,
   onDeleteSubmission
 }) => {
+  const scopedSkemaList = useMemo(
+    () => getSkemasForRole(skemaList, currentUser, asesorList, asesorSkemaList),
+    [skemaList, currentUser, asesorList, asesorSkemaList]
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [skemaFilter, setSkemaFilter] = useState<string>('all');
@@ -779,7 +787,7 @@ export const APL01DaftarPermohonanView: React.FC<APL01DaftarPermohonanViewProps>
               className="px-3 py-2 text-xs bg-gray-50 border border-gray-200 rounded-xl font-semibold text-gray-700 focus:outline-none focus:border-[#0D6EFD] max-w-[240px]"
             >
               <option value="all">Semua Skema Sertifikasi</option>
-              {skemaList.map((s) => (
+              {scopedSkemaList.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.namaSkema}
                 </option>

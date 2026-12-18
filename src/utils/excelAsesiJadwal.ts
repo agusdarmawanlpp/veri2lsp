@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
-import { Asesi, Asesor, JadwalUji, TUK } from '../types';
+import { Asesi, Asesor, JadwalUji, SkemaSertifikasi, TUK } from '../types';
+import { findMatchedSkema } from './skemaAccess';
 
 export const ASESI_XLS_HEADERS = [
   'No',
@@ -184,7 +185,10 @@ const mapVerifikasiToAPL01 = (status: string): Asesi['statusAPL01'] => {
   return 'Terverifikasi';
 };
 
-export const mapRawRowsToAsesi = (rawRows: Record<string, any>[]): Asesi[] => {
+export const mapRawRowsToAsesi = (
+  rawRows: Record<string, any>[],
+  skemaList: SkemaSertifikasi[] = []
+): Asesi[] => {
   if (!rawRows || rawRows.length === 0) {
     throw new Error('Tidak ada baris data ditemukan di dalam file / sheet.');
   }
@@ -211,6 +215,14 @@ export const mapRawRowsToAsesi = (rawRows: Record<string, any>[]): Asesi[] => {
     const email = getVal('Email', 'Alamat Email', 'E-mail');
     const fotoUrl = getVal('Link Foto Profil', 'Foto Profil', 'Foto', 'Link Foto', 'URL Foto');
     const lsp = getVal('LSP', 'Nama LSP', 'Lembaga Sertifikasi') || 'LSP P1 UNINDRA';
+    const rawSkemaNama = getVal('Skema', 'Nama Skema', 'Skema Sertifikasi', 'Skema Pilihan');
+    const rawSkemaKode = getVal('Kode Skema', 'Skema ID');
+    const matchedSkema = findMatchedSkema(
+      skemaList,
+      rawSkemaKode,
+      rawSkemaNama || (lsp !== 'LSP P1 UNINDRA' ? lsp : ''),
+      rawSkemaKode
+    );
     const statusVerifikasi =
       getVal('Status Verifikasi', 'Verifikasi', 'Status') || 'Terverifikasi';
     const asesorPenguji =
@@ -239,8 +251,8 @@ export const mapRawRowsToAsesi = (rawRows: Record<string, any>[]): Asesi[] => {
       email: email || '-',
       phone: phone || '-',
       prodi: pendidikan !== '-' ? pendidikan : 'Umum',
-      skemaId: 'SKM-001',
-      namaSkema: lsp,
+      skemaId: matchedSkema?.id || 'SKM-001',
+      namaSkema: matchedSkema?.namaSkema || rawSkemaNama || lsp,
       lsp,
       statusAPL01: mapVerifikasiToAPL01(statusVerifikasi),
       statusVerifikasi,
@@ -265,7 +277,10 @@ export const mapRawRowsToAsesi = (rawRows: Record<string, any>[]): Asesi[] => {
   return parsedAsesi;
 };
 
-export const parseAsesiArrayBuffer = (arrayBuffer: ArrayBuffer): Asesi[] => {
+export const parseAsesiArrayBuffer = (
+  arrayBuffer: ArrayBuffer,
+  skemaList: SkemaSertifikasi[] = []
+): Asesi[] => {
   const workbook = XLSX.read(arrayBuffer, { type: 'array' });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) {
@@ -278,12 +293,15 @@ export const parseAsesiArrayBuffer = (arrayBuffer: ArrayBuffer): Asesi[] => {
     raw: false
   });
 
-  return mapRawRowsToAsesi(rawRows);
+  return mapRawRowsToAsesi(rawRows, skemaList);
 };
 
-export const parseAsesiExcelFile = async (file: File): Promise<Asesi[]> => {
+export const parseAsesiExcelFile = async (
+  file: File,
+  skemaList: SkemaSertifikasi[] = []
+): Promise<Asesi[]> => {
   const arrayBuffer = await file.arrayBuffer();
-  return parseAsesiArrayBuffer(arrayBuffer);
+  return parseAsesiArrayBuffer(arrayBuffer, skemaList);
 };
 
 export const buildAsesiJadwalXlsUint8Array = (

@@ -1,5 +1,6 @@
 import {
   SkemaSertifikasi,
+  SkemaDokumenRecord,
   Asesi,
   Asesor,
   JadwalUji,
@@ -10,7 +11,119 @@ import {
   MAPA02Data
 } from '../types';
 
+export const INITIAL_MAIN_FIVE_SKEMA: SkemaSertifikasi[] = [
+  {
+    id: 'SKM-MAIN-01',
+    kodeSkema: '',
+    namaSkema: 'Digital Marketing',
+    nomorRegistrasi: '',
+    versi: '1.0',
+    jenjangKualifikasi: '',
+    tanggalBerlaku: '',
+    dokumenSkemaPdf: '',
+    dokumenSkemaNama: '',
+    isMainInitial: true,
+    kategori: 'Bisnis & Pemasaran',
+    level: 4,
+    jumlahUnit: 0,
+    biaya: 0,
+    status: 'Aktif',
+    deskripsi: 'Kompetensi pemasaran digital, strategi media sosial, dan kampanye digital.',
+    persyaratan: [],
+    kelompokKerjaList: [],
+    unitKompetensiList: []
+  },
+  {
+    id: 'SKM-MAIN-02',
+    kodeSkema: '',
+    namaSkema: 'Desainer Grafis Muda',
+    nomorRegistrasi: '',
+    versi: '1.0',
+    jenjangKualifikasi: '',
+    tanggalBerlaku: '',
+    dokumenSkemaPdf: '',
+    dokumenSkemaNama: '',
+    isMainInitial: true,
+    kategori: 'Desain Komunikasi Visual',
+    level: 3,
+    jumlahUnit: 0,
+    biaya: 0,
+    status: 'Aktif',
+    deskripsi: 'Kompetensi desain visual dan komunikasi grafis.',
+    persyaratan: [],
+    kelompokKerjaList: [],
+    unitKompetensiList: []
+  },
+  {
+    id: 'SKM-MAIN-03',
+    kodeSkema: '',
+    namaSkema: 'Asisten Pengembang Web',
+    nomorRegistrasi: '',
+    versi: '1.0',
+    jenjangKualifikasi: '',
+    tanggalBerlaku: '',
+    dokumenSkemaPdf: '',
+    dokumenSkemaNama: '',
+    isMainInitial: true,
+    kategori: 'Teknologi Informasi',
+    level: 4,
+    jumlahUnit: 0,
+    biaya: 0,
+    status: 'Aktif',
+    deskripsi: 'Kompetensi pembuatan, pengelolaan, dan pengembangan dasar situs web.',
+    persyaratan: [],
+    kelompokKerjaList: [],
+    unitKompetensiList: []
+  },
+  {
+    id: 'SKM-MAIN-04',
+    kodeSkema: '',
+    namaSkema: 'Supervisor Insinyur Data',
+    nomorRegistrasi: '',
+    versi: '1.0',
+    jenjangKualifikasi: '',
+    tanggalBerlaku: '',
+    dokumenSkemaPdf: '',
+    dokumenSkemaNama: '',
+    isMainInitial: true,
+    kategori: 'Data Science & Analytics',
+    level: 5,
+    jumlahUnit: 0,
+    biaya: 0,
+    status: 'Aktif',
+    deskripsi:
+      'Kompetensi pengelolaan dan rekayasa data, dengan referensi skema Associate Data Engineer berlisensi BNSP yang harus diverifikasi.',
+    persyaratan: [],
+    kelompokKerjaList: [],
+    unitKompetensiList: []
+  },
+  {
+    id: 'SKM-MAIN-05',
+    kodeSkema: '',
+    namaSkema: 'Staf Operator Perkantoran',
+    nomorRegistrasi: '',
+    versi: '1.0',
+    jenjangKualifikasi: '',
+    tanggalBerlaku: '',
+    dokumenSkemaPdf: '',
+    dokumenSkemaNama: '',
+    isMainInitial: true,
+    kategori: 'Administrasi Perkantoran',
+    level: 3,
+    jumlahUnit: 0,
+    biaya: 0,
+    status: 'Aktif',
+    deskripsi: 'Kompetensi administrasi dan operasional perkantoran.',
+    persyaratan: [],
+    kelompokKerjaList: [],
+    unitKompetensiList: []
+  }
+];
+
+export const INITIAL_SKEMA_DOKUMEN: SkemaDokumenRecord[] = [];
+
 export const INITIAL_SKEMA: SkemaSertifikasi[] = [
+  ...INITIAL_MAIN_FIVE_SKEMA,
   {
     id: 'SKM-001',
     kodeSkema: 'SKM-INFT-01',

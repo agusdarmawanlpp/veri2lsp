@@ -15,18 +15,23 @@ import {
   APL01Data,
   Asesi,
   Asesor,
+  AsesorSkemaRelation,
   JadwalUji,
   SertifikatData,
-  SkemaSertifikasi
+  SkemaSertifikasi,
+  User
 } from '../../types';
+import { getSkemasForRole } from '../../utils/skemaAccess';
 
 interface DashboardOverviewProps {
   onNavigateToMenu: (menuId: string) => void;
+  currentUser?: User | null;
   asesiCount?: number;
   asesorCount?: number;
   jadwalCount?: number;
   asesiList?: Asesi[];
   asesorList?: Asesor[];
+  asesorSkemaList?: AsesorSkemaRelation[];
   jadwalList?: JadwalUji[];
   skemaList?: SkemaSertifikasi[];
   sertifikatList?: SertifikatData[];
@@ -44,22 +49,29 @@ const BAR_COLORS = [
 
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onNavigateToMenu,
+  currentUser,
   asesiCount,
   asesorCount,
   jadwalCount,
   asesiList = [],
   asesorList = [],
+  asesorSkemaList = [],
   jadwalList = [],
   skemaList = [],
   sertifikatList = [],
   ak02Decisions = [],
   apl01List = []
 }) => {
+  const scopedSkemaList = useMemo(
+    () => getSkemasForRole(skemaList, currentUser, asesorList, asesorSkemaList),
+    [skemaList, currentUser, asesorList, asesorSkemaList]
+  );
   const totalAsesiDisplay = asesiCount ?? asesiList.length;
   const totalAsesorDisplay =
     asesorCount ?? asesorList.filter((a) => a.status !== 'Cuti').length;
   const totalJadwalDisplay = jadwalCount ?? jadwalList.length;
-  const totalSkemaDisplay = skemaList.length;
+  const activeSkemaCount = scopedSkemaList.filter((s) => s.status === 'Aktif').length;
+  const totalSkemaDisplay = scopedSkemaList.length;
   const activeSertifikatCount = sertifikatList.filter((s) => s.status !== 'Dicabut').length;
 
   // Compute K / BK stats strictly from live AK-02 decisions & asesi status
@@ -89,7 +101,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   // Compute real per-skema registration distribution
   const skemaDistribution = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
-    skemaList.forEach((s) => {
+    scopedSkemaList.forEach((s) => {
       counts.set(s.namaSkema, { label: s.namaSkema, count: 0 });
     });
     asesiList.forEach((a) => {
@@ -108,7 +120,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       pct: Math.round((item.count / maxCount) * 100),
       color: BAR_COLORS[idx % BAR_COLORS.length]
     }));
-  }, [skemaList, asesiList]);
+  }, [scopedSkemaList, asesiList]);
 
   const recentAsesi = useMemo(() => {
     return [...asesiList]
@@ -226,13 +238,15 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center font-bold group-hover:scale-110 transition-transform">
               <BookOpen className="w-5 h-5" />
             </div>
-            <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded">
-              SKKNI
+            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+              {activeSkemaCount} Aktif
             </span>
           </div>
           <div>
             <p className="text-2xl font-extrabold text-gray-900">{totalSkemaDisplay}</p>
-            <p className="text-xs font-medium text-gray-500">Skema Sertifikasi</p>
+            <p className="text-xs font-medium text-gray-500">
+              {currentUser?.role === 'asesor' ? 'Skema Tugas Asesor' : 'Skema Sertifikasi'}
+            </p>
           </div>
         </div>
 
@@ -246,7 +260,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <FileCheck className="w-5 h-5" />
             </div>
             <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
-              {outcomeStats.decidedTotal > 0 ? `${outcomeStats.passPct}% Lulus` : 'Firestore'}
+              {outcomeStats.decidedTotal > 0 ? `${outcomeStats.passPct}% Lulus` : 'Google Sheets'}
             </span>
           </div>
           <div>
@@ -263,7 +277,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           <div className="flex items-center justify-between border-b border-gray-100 pb-3">
             <div>
               <h3 className="font-bold text-base text-gray-900">Grafik Pendaftaran Per Skema</h3>
-              <p className="text-xs text-gray-500">Distribusi peserta asesi aktif di database Firestore</p>
+              <p className="text-xs text-gray-500">Distribusi peserta asesi aktif di database Google Sheets</p>
             </div>
             <span className="text-xs font-semibold text-blue-600 bg-blue-50 px-3 py-1 rounded-lg">
               {totalAsesiDisplay} Asesi
@@ -393,7 +407,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 {recentAsesi.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-6 text-center text-gray-400">
-                      Belum ada data asesi di Firestore.
+                      Belum ada data asesi di database.
                     </td>
                   </tr>
                 ) : (

@@ -1,16 +1,4 @@
 import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
-import {
   AK01Data,
   AK02DecisionData,
   AK02EvidenceSummaryItem,
@@ -25,9 +13,13 @@ import {
   SkemaSertifikasi
 } from '../types';
 import { sanitizeSafeId } from './ia01Firestore';
-
-const COLLECTION_NAME = 'ak02_decisions';
-const BOOTSTRAPPED_ADMIN_EMAIL = 'agusdarmawanlpp@gmail.com';
+import {
+  deleteRecord,
+  fetchTable,
+  getCachedTableRows,
+  subscribeTableCache,
+  upsertRecord
+} from './sheetsApiClient';
 
 const clampString = (val: string | undefined, maxLen: number): string =>
   (val || '').trim().slice(0, maxLen);
@@ -102,37 +94,6 @@ const normalizeBuktiRingkasan = (
     ringkasan: clampString(item.ringkasan, 300)
   }));
 
-const safeReadLocalJson = <T,>(key: string): T | null => {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-};
-
-const findLocalByPrefix = <T,>(prefix: string): T[] => {
-  const results: T[] = [];
-  try {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith(prefix)) {
-        const parsed = safeReadLocalJson<T>(k);
-        if (parsed) results.push(parsed);
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return results;
-};
-
-/**
- * Mengumpulkan ringkasan bukti asesmen aktual yang tersimpan pada seluruh modul
- * (APL-01, APL-02, FR.AK.01, FR.IA.01, FR.IA.02, FR.IA.03, FR.IA.05, FR.AK.03).
- * Hanya menyajikan fakta bukti secara informasional — TIDAK PERNAH menghitung atau menetapkan keputusan K/BK secara otomatis.
- */
 export const collectActualAsesiEvidence = (params: {
   asesiId: string;
   skemaId: string;
@@ -160,7 +121,6 @@ export const collectActualAsesiEvidence = (params: {
 
   const evidence: AK02EvidenceSummaryItem[] = [];
 
-  // 1. APL-01
   if (apl01) {
     evidence.push({
       sumber: 'FR.APL.01 (Permohonan)',
@@ -175,17 +135,14 @@ export const collectActualAsesiEvidence = (params: {
     });
   }
 
-  // 2. APL-02 (Firestore preferred + localStorage fallback)
   const cloudApl02 = apl02Records.find((r) => r.asesiId === asesiId);
-  const localApl02 =
-    cloudApl02 || safeReadLocalJson<APL02SubmissionData>(`lsp_unindra_apl02_v1_${asesiId}`);
-  if (localApl02) {
-    const entries = Object.values(localApl02.assessments || {});
+  if (cloudApl02) {
+    const entries = Object.values(cloudApl02.assessments || {});
     const kSelf = entries.filter((e) => e.penilaian === 'K').length;
     const bkSelf = entries.filter((e) => e.penilaian === 'BK').length;
     evidence.push({
       sumber: 'FR.APL.02 (Asesmen Mandiri)',
-      status: localApl02.status || 'Draft',
+      status: cloudApl02.status || 'Draft',
       ringkasan: `${entries.length} elemen diisi mandiri (K: ${kSelf}, BK: ${bkSelf})`
     });
   } else {
@@ -196,16 +153,9 @@ export const collectActualAsesiEvidence = (params: {
     });
   }
 
-  // 3. FR.AK.01 (Firestore preferred + localStorage fallback)
-  const cloudAk01List = ak01Records.filter((item) => item.asesiId === asesiId);
-  const localAk01List =
-    cloudAk01List.length > 0
-      ? cloudAk01List
-      : findLocalByPrefix<AK01Data>('lsp_unindra_ak01_v1_').filter(
-          (item) => item.asesiId === asesiId
-        );
-  if (localAk01List.length > 0) {
-    const ak01 = localAk01List[0];
+  const matchingAk01 = ak01Records.filter((item) => item.asesiId === asesiId);
+  if (matchingAk01.length > 0) {
+    const ak01 = matchingAk01[0];
     evidence.push({
       sumber: 'FR.AK.01 (Persetujuan)',
       status: ak01.status || 'Draft',
@@ -219,12 +169,9 @@ export const collectActualAsesiEvidence = (params: {
     });
   }
 
-  // 4. FR.IA.01 (Firestore + local)
-  const localIa01 = findLocalByPrefix<IA01ObservationData>('lsp_unindra_ia01_v1_');
-  const mergedIa01 = [...ia01Records, ...localIa01].filter(
+  const uniqIa01 = ia01Records.filter(
     (r) => r.asesiId === asesiId && (!skemaId || r.skemaId === skemaId)
   );
-  const uniqIa01 = Array.from(new Map(mergedIa01.map((r) => [r.id, r])).values());
   if (uniqIa01.length > 0) {
     const rec = uniqIa01[0];
     evidence.push({
@@ -240,12 +187,9 @@ export const collectActualAsesiEvidence = (params: {
     });
   }
 
-  // 5. FR.IA.02 (Firestore + local)
-  const localIa02 = findLocalByPrefix<IA02TaskData>('lsp_unindra_ia02_v1_');
-  const mergedIa02 = [...ia02Records, ...localIa02].filter(
+  const uniqIa02 = ia02Records.filter(
     (r) => r.asesiId === asesiId && (!skemaId || r.skemaId === skemaId)
   );
-  const uniqIa02 = Array.from(new Map(mergedIa02.map((r) => [r.id, r])).values());
   if (uniqIa02.length > 0) {
     const rec = uniqIa02[0];
     evidence.push({
@@ -261,12 +205,9 @@ export const collectActualAsesiEvidence = (params: {
     });
   }
 
-  // 6. FR.IA.03 (Firestore + local)
-  const localIa03 = findLocalByPrefix<IA03AssessmentData>('lsp_unindra_ia03_v1_');
-  const mergedIa03 = [...ia03Records, ...localIa03].filter(
+  const uniqIa03 = ia03Records.filter(
     (r) => r.asesiId === asesiId && (!skemaId || r.skemaId === skemaId)
   );
-  const uniqIa03 = Array.from(new Map(mergedIa03.map((r) => [r.id, r])).values());
   if (uniqIa03.length > 0) {
     const totalQ = uniqIa03.reduce((acc, r) => acc + (r.totalPertanyaan || 0), 0);
     const totalK = uniqIa03.reduce((acc, r) => acc + (r.kompetenCount || 0), 0);
@@ -284,7 +225,6 @@ export const collectActualAsesiEvidence = (params: {
     });
   }
 
-  // 7. FR.IA.05 (Firestore attempts)
   const matchingAttempts = ia05Attempts.filter(
     (a) => a.asesiId === asesiId && (!skemaId || a.skemaId === skemaId)
   );
@@ -303,12 +243,9 @@ export const collectActualAsesiEvidence = (params: {
     });
   }
 
-  // 8. FR.AK.03 (Firestore + local)
-  const localAk03 = findLocalByPrefix<AK03FeedbackData>('lsp_unindra_ak03_v1_');
-  const mergedAk03 = [...ak03Records, ...localAk03].filter(
+  const uniqAk03 = ak03Records.filter(
     (r) => r.asesiId === asesiId && (!skemaId || r.skemaId === skemaId)
   );
-  const uniqAk03 = Array.from(new Map(mergedAk03.map((r) => [r.id, r])).values());
   if (uniqAk03.length > 0) {
     const fb = uniqAk03[0];
     evidence.push({
@@ -327,11 +264,8 @@ export const collectActualAsesiEvidence = (params: {
   return evidence;
 };
 
-const mapDocToAK02 = (
-  docId: string,
-  d: Record<string, unknown>
-): AK02DecisionData => ({
-  id: String(d.id || docId),
+const mapDocToAK02 = (d: Record<string, unknown>): AK02DecisionData => ({
+  id: String(d.id || ''),
   asesiId: String(d.asesiId || ''),
   asesiUid: typeof d.asesiUid === 'string' ? d.asesiUid : '',
   asesiEmail: typeof d.asesiEmail === 'string' ? d.asesiEmail : '',
@@ -380,126 +314,25 @@ const mapDocToAK02 = (
   status:
     d.status === 'Ditetapkan Asesor' || d.status === 'Diterima Asesi'
       ? d.status
-      : 'Draft'
+      : 'Draft',
+  updatedAtLocal: typeof d.updatedAtLocal === 'string' ? d.updatedAtLocal : String(d.updatedAt || '')
 });
 
 export const subscribeAK02Decisions = (
-  uid: string,
-  userEmail: string | null | undefined,
+  _uid: string,
+  _userEmail: string | null | undefined,
   onData: (records: AK02DecisionData[]) => void,
   onError?: (err: Error) => void
 ): (() => void) => {
-  const isBootstrappedAdmin = userEmail === BOOTSTRAPPED_ADMIN_EMAIL;
-  const colRef = collection(db, COLLECTION_NAME);
-
-  if (isBootstrappedAdmin) {
-    return onSnapshot(
-      query(colRef),
-      (snapshot) => {
-        onData(
-          snapshot.docs.map((snap) =>
-            mapDocToAK02(snap.id, snap.data() as Record<string, unknown>)
-          )
-        );
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
-        } catch (wrappedErr) {
-          if (onError && wrappedErr instanceof Error) onError(wrappedErr);
-        }
-      }
-    );
+  const emitFromRows = (rows: Record<string, unknown>[]) => {
+    onData(rows.filter((r) => r.jenisInstrumen === 'AK02').map(mapDocToAK02));
+  };
+  if (getCachedTableRows('asesmen').length === 0) {
+    void fetchTable('asesmen').catch((e) => {
+      if (onError && e instanceof Error) onError(e);
+    });
   }
-
-  const buckets: Record<string, Record<string, AK02DecisionData>> = {
-    asesorUid: {},
-    asesorEmail: {},
-    asesiUid: {},
-    asesiEmail: {}
-  };
-
-  const emitMerged = () => {
-    const merged: Record<string, AK02DecisionData> = {
-      ...buckets.asesiEmail,
-      ...buckets.asesiUid,
-      ...buckets.asesorEmail,
-      ...buckets.asesorUid
-    };
-    onData(Object.values(merged));
-  };
-
-  const handleErr = (error: unknown) => {
-    try {
-      handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
-    } catch (wrappedErr) {
-      if (onError && wrappedErr instanceof Error) onError(wrappedErr);
-    }
-  };
-
-  const unsubs: (() => void)[] = [
-    onSnapshot(
-      query(colRef, where('asesorUid', '==', uid)),
-      (snap) => {
-        const next: Record<string, AK02DecisionData> = {};
-        snap.docs.forEach((docSnap) => {
-          const item = mapDocToAK02(docSnap.id, docSnap.data() as Record<string, unknown>);
-          next[item.id] = item;
-        });
-        buckets.asesorUid = next;
-        emitMerged();
-      },
-      handleErr
-    ),
-    onSnapshot(
-      query(colRef, where('asesiUid', '==', uid)),
-      (snap) => {
-        const next: Record<string, AK02DecisionData> = {};
-        snap.docs.forEach((docSnap) => {
-          const item = mapDocToAK02(docSnap.id, docSnap.data() as Record<string, unknown>);
-          next[item.id] = item;
-        });
-        buckets.asesiUid = next;
-        emitMerged();
-      },
-      handleErr
-    )
-  ];
-
-  if (userEmail) {
-    unsubs.push(
-      onSnapshot(
-        query(colRef, where('asesorEmail', '==', userEmail)),
-        (snap) => {
-          const next: Record<string, AK02DecisionData> = {};
-          snap.docs.forEach((docSnap) => {
-            const item = mapDocToAK02(docSnap.id, docSnap.data() as Record<string, unknown>);
-            next[item.id] = item;
-          });
-          buckets.asesorEmail = next;
-          emitMerged();
-        },
-        handleErr
-      ),
-      onSnapshot(
-        query(colRef, where('asesiEmail', '==', userEmail)),
-        (snap) => {
-          const next: Record<string, AK02DecisionData> = {};
-          snap.docs.forEach((docSnap) => {
-            const item = mapDocToAK02(docSnap.id, docSnap.data() as Record<string, unknown>);
-            next[item.id] = item;
-          });
-          buckets.asesiEmail = next;
-          emitMerged();
-        },
-        handleErr
-      )
-    );
-  }
-
-  return () => {
-    unsubs.forEach((u) => u());
-  };
+  return subscribeTableCache('asesmen', emitFromRows);
 };
 
 export const saveAK02DecisionAsAsesor = async (params: {
@@ -507,106 +340,44 @@ export const saveAK02DecisionAsAsesor = async (params: {
   authUid: string;
   existsInFirestore: boolean;
 }): Promise<AK02DecisionData> => {
-  const { data, authUid, existsInFirestore } = params;
+  const { data, authUid } = params;
   const safeAsesiId = sanitizeSafeId(data.asesiId, 'ASI_DEFAULT');
   const safeSkemaId = sanitizeSafeId(data.skemaId, 'SKM_DEFAULT');
-  const safeJadwalId = sanitizeSafeId(data.jadwalId, 'JDW_DEFAULT');
+  const safeJadwalId = sanitizeSafeId(data.jadwalId || 'JDW_REG', 'JDW_REG');
   const safeDocId = sanitizeSafeId(
     data.id || buildAk02DocId(safeAsesiId, safeSkemaId, safeJadwalId),
     `AK02_${Date.now()}`
   );
-  const safeAuthUid = sanitizeSafeId(authUid, authUid);
 
   const boundedUnits = normalizeUnitDecisions(data.unitDecisions || []);
   const boundedEvidence = normalizeBuktiRingkasan(data.buktiRingkasan || []);
-  const safeAsesorSig =
-    data.tandaTanganAsesor && data.tandaTanganAsesor.length <= 65000
-      ? data.tandaTanganAsesor
-      : '';
-
   const nextStatus: 'Draft' | 'Ditetapkan Asesor' =
     data.status === 'Ditetapkan Asesor' ? 'Ditetapkan Asesor' : 'Draft';
-
   const keputusan: AK02DecisionData['keputusan'] =
     data.keputusan === 'Kompeten' || data.keputusan === 'Belum Kompeten'
       ? data.keputusan
       : 'Belum Diputuskan';
-
   const today = new Date().toISOString().slice(0, 10);
-  const docPath = `${COLLECTION_NAME}/${safeDocId}`;
-  const docRef = doc(db, COLLECTION_NAME, safeDocId);
 
-  const mutableAsesorFields = {
-    asesiEmail: clampString(data.asesiEmail, 150),
-    asesiName: clampString(data.asesiName, 150) || 'Asesi',
-    asesorId: clampString(data.asesorId, 128),
-    asesorEmail: clampString(data.asesorEmail, 150),
-    asesorName: clampString(data.asesorName, 150) || 'Asesor Kompetensi',
-    asesorNoReg: clampString(data.asesorNoReg, 64),
-    kodeSkema: clampString(data.kodeSkema, 64),
-    namaSkema: clampString(data.namaSkema, 200) || 'Skema Sertifikasi',
-    kodeJadwal: clampString(data.kodeJadwal, 64),
-    namaJadwal: clampString(data.namaJadwal, 200),
-    tuk: clampString(data.tuk, 200),
-    tanggalAsesmen: clampString(data.tanggalAsesmen, 32),
-    tanggalKeputusan: clampString(data.tanggalKeputusan || today, 32),
-    unitDecisions: boundedUnits,
-    buktiRingkasan: boundedEvidence,
-    keputusan,
-    catatanPertimbanganAsesor: clampString(data.catatanPertimbanganAsesor, 3000),
-    tindakLanjut: clampString(data.tindakLanjut, 2000),
-    identifikasiKesenjangan: clampString(data.identifikasiKesenjangan, 2000),
-    pernyataanAsesorDisetujui: Boolean(data.pernyataanAsesorDisetujui),
-    tandaTanganAsesor: safeAsesorSig,
-    tanggalTandaTanganAsesor: clampString(
-      data.tanggalTandaTanganAsesor || (safeAsesorSig ? today : ''),
-      32
-    ),
-    status: nextStatus,
-    updatedAt: serverTimestamp()
-  };
-
-  if (existsInFirestore) {
-    try {
-      await updateDoc(docRef, mutableAsesorFields);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, docPath);
-    }
-  } else {
-    try {
-      await setDoc(docRef, {
-        id: safeDocId,
-        asesiId: safeAsesiId,
-        asesiUid: '',
-        asesorUid: safeAuthUid,
-        skemaId: safeSkemaId,
-        jadwalId: safeJadwalId,
-        umpanBalikAsesi: '',
-        pernyataanAsesiDiterima: false,
-        tandaTanganAsesi: '',
-        tanggalTandaTanganAsesi: '',
-        ...mutableAsesorFields,
-        createdAt: serverTimestamp()
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, docPath);
-    }
-  }
-
-  return {
+  const payload: Record<string, unknown> = {
     ...data,
     id: safeDocId,
+    jenisInstrumen: 'AK02',
     asesiId: safeAsesiId,
-    asesiUid: existsInFirestore ? data.asesiUid || '' : '',
-    asesorUid: existsInFirestore ? data.asesorUid || safeAuthUid : safeAuthUid,
     skemaId: safeSkemaId,
     jadwalId: safeJadwalId,
+    asesorUid: data.asesorUid || authUid,
+    ownerId: data.asesorUid || authUid,
     unitDecisions: boundedUnits,
     buktiRingkasan: boundedEvidence,
     keputusan,
-    tandaTanganAsesor: safeAsesorSig,
-    status: nextStatus
+    tanggalKeputusan: data.tanggalKeputusan || today,
+    status: nextStatus,
+    rekomendasi: keputusan
   };
+
+  const res = await upsertRecord('asesmen', payload);
+  return mapDocToAK02(res.record);
 };
 
 export const acknowledgeAK02DecisionAsAsesi = async (params: {
@@ -615,51 +386,26 @@ export const acknowledgeAK02DecisionAsAsesi = async (params: {
 }): Promise<AK02DecisionData> => {
   const { data, authUid } = params;
   const safeDocId = sanitizeSafeId(data.id, data.id);
-  const safeAuthUid = sanitizeSafeId(authUid, authUid);
-  const safeAsesiSig =
-    data.tandaTanganAsesi && data.tandaTanganAsesi.length <= 65000
-      ? data.tandaTanganAsesi
-      : '';
   const today = new Date().toISOString().slice(0, 10);
-  const umpanBalikAsesi = clampString(data.umpanBalikAsesi, 2000);
-  const tglAsesi = clampString(data.tanggalTandaTanganAsesi || today, 32);
 
-  const docPath = `${COLLECTION_NAME}/${safeDocId}`;
-  const docRef = doc(db, COLLECTION_NAME, safeDocId);
-
-  try {
-    await updateDoc(docRef, {
-      asesiUid: safeAuthUid,
-      umpanBalikAsesi,
-      pernyataanAsesiDiterima: true,
-      tandaTanganAsesi: safeAsesiSig,
-      tanggalTandaTanganAsesi: tglAsesi,
-      status: 'Diterima Asesi',
-      updatedAt: serverTimestamp()
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, docPath);
-  }
-
-  return {
+  const payload: Record<string, unknown> = {
     ...data,
-    asesiUid: safeAuthUid,
-    umpanBalikAsesi,
+    id: safeDocId,
+    jenisInstrumen: 'AK02',
+    asesiUid: authUid,
+    ownerId: data.asesorUid || authUid,
+    umpanBalikAsesi: clampString(data.umpanBalikAsesi, 2000),
     pernyataanAsesiDiterima: true,
-    tandaTanganAsesi: safeAsesiSig,
-    tanggalTandaTanganAsesi: tglAsesi,
+    tanggalTandaTanganAsesi: clampString(data.tanggalTandaTanganAsesi || today, 32),
     status: 'Diterima Asesi'
   };
+
+  const res = await upsertRecord('asesmen', payload);
+  return mapDocToAK02(res.record);
 };
 
 export const deleteAK02DecisionFromFirestore = async (
   decisionId: string
 ): Promise<void> => {
-  const safeId = sanitizeSafeId(decisionId, decisionId);
-  const docPath = `${COLLECTION_NAME}/${safeId}`;
-  try {
-    await deleteDoc(doc(db, COLLECTION_NAME, safeId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
-  }
+  await deleteRecord('asesmen', sanitizeSafeId(decisionId, decisionId));
 };

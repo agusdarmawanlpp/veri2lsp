@@ -19,9 +19,10 @@ import {
   Camera,
   ImagePlus,
   BadgeCheck,
-  Table2
+  Table2,
+  Link2
 } from 'lucide-react';
-import { Asesor, User } from '../../types';
+import { Asesor, AsesorSkemaRelation, SkemaSertifikasi, User } from '../../types';
 import {
   ASESOR_BNSP_HEADER_GROUPS,
   parseAsesorExcelFile,
@@ -34,11 +35,16 @@ import {
   derivePreferredAsesorUsername
 } from '../../utils/asesiUserSync';
 import { compressImageFileToDataUrl } from '../../utils/imageUpload';
+import { sanitizeSafeId } from '../../utils/masterFirestore';
+import { getEffectiveAsesorSkemaRelations } from '../../utils/scheduleGenerator';
 import { SweetAlert } from '../common/SweetAlert';
 
 interface AsesorMasterViewProps {
   asesorList: Asesor[];
   setAsesorList: React.Dispatch<React.SetStateAction<Asesor[]>>;
+  skemaList?: SkemaSertifikasi[];
+  asesorSkemaList?: AsesorSkemaRelation[];
+  setAsesorSkemaList?: React.Dispatch<React.SetStateAction<AsesorSkemaRelation[]>>;
   userList?: User[];
   autoCreateAsesorUser?: boolean;
   onSyncAsesorUsers?: () => number;
@@ -58,6 +64,9 @@ const getInitials = (name: string) => {
 export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
   asesorList,
   setAsesorList,
+  skemaList = [],
+  asesorSkemaList = [],
+  setAsesorSkemaList,
   userList = [],
   autoCreateAsesorUser = true,
   onSyncAsesorUsers,
@@ -68,6 +77,12 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
   const quickPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const asesorUserMap = buildAsesorUserMap(userList);
   const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
+  const effectiveRelations = getEffectiveAsesorSkemaRelations(
+    asesorSkemaList,
+    asesorList,
+    skemaList
+  );
+  const todayIso = new Date().toISOString().slice(0, 10);
 
   const [viewTab, setViewTab] = useState<'met' | 'bnsp'>('met');
   const [search, setSearch] = useState('');
@@ -96,6 +111,10 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
   const [crudMode, setCrudMode] = useState<'add' | 'edit' | 'detail'>('add');
   const [selectedAsesor, setSelectedAsesor] = useState<Asesor | null>(null);
   const [formState, setFormState] = useState<Record<string, string>>({});
+  const [modalRelations, setModalRelations] = useState<AsesorSkemaRelation[]>([]);
+  const [newRelSkemaId, setNewRelSkemaId] = useState('');
+  const [newRelBerlaku, setNewRelBerlaku] = useState('');
+  const [newRelBerakhir, setNewRelBerakhir] = useState('');
 
   // Alerts
   const [deleteAlertOpen, setDeleteAlertOpen] = useState(false);
@@ -205,11 +224,21 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
     return obj;
   };
 
+  const resetRelationPicker = () => {
+    setNewRelSkemaId('');
+    setNewRelBerlaku(new Date().toISOString().slice(0, 10));
+    const twoYearsLater = new Date();
+    twoYearsLater.setFullYear(twoYearsLater.getFullYear() + 3);
+    setNewRelBerakhir(twoYearsLater.toISOString().slice(0, 10));
+  };
+
   const handleOpenAdd = () => {
     setPhotoError('');
     setCrudMode('add');
     setSelectedAsesor(null);
     setFormState(initFormFromAsesor(null));
+    setModalRelations([]);
+    resetRelationPicker();
     setCrudModalOpen(true);
   };
 
@@ -218,6 +247,8 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
     setCrudMode('edit');
     setSelectedAsesor(row);
     setFormState(initFormFromAsesor(row));
+    setModalRelations(effectiveRelations.filter((r) => r.asesorId === row.id));
+    resetRelationPicker();
     setCrudModalOpen(true);
   };
 
@@ -226,7 +257,35 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
     setCrudMode('detail');
     setSelectedAsesor(row);
     setFormState(initFormFromAsesor(row));
+    setModalRelations(effectiveRelations.filter((r) => r.asesorId === row.id));
+    resetRelationPicker();
     setCrudModalOpen(true);
+  };
+
+  const handleAddModalRelation = () => {
+    if (!newRelSkemaId) return;
+    const targetSkema = skemaList.find((s) => s.id === newRelSkemaId);
+    if (!targetSkema) return;
+    if (modalRelations.some((r) => r.skemaId === targetSkema.id)) return;
+
+    const asesorId = selectedAsesor?.id || 'NEW_ASESOR';
+    setModalRelations((prev) => [
+      ...prev,
+      {
+        id: sanitizeSafeId(`${asesorId}__${targetSkema.id}`, `REL_${Date.now()}`),
+        asesorId,
+        asesorName: formState.nama || selectedAsesor?.nama || 'Asesor Kompetensi',
+        asesorNoReg: formState.noReg || formState.nomerMet || selectedAsesor?.noReg,
+        asesorEmail: formState.email || selectedAsesor?.email,
+        skemaId: targetSkema.id,
+        kodeSkema: targetSkema.kodeSkema,
+        namaSkema: targetSkema.namaSkema,
+        tanggalSertifikatBerlaku: newRelBerlaku || undefined,
+        tanggalSertifikatBerakhir: newRelBerakhir || undefined,
+        status: 'Aktif'
+      }
+    ]);
+    setNewRelSkemaId('');
   };
 
   const handleModalPhotoChange = async (file: File) => {
@@ -266,7 +325,7 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
         prev.map((a) => (a.id === targetId ? { ...a, fotoUrl: compressed.dataUrl } : a))
       );
       setSuccessMessage(
-        `Foto Asesor "${targetAsesor?.nama || targetId}" berhasil diunggah dan terhubung otomatis ke Firestore, Direktori Publik, serta Data User!`
+        `Foto Asesor "${targetAsesor?.nama || targetId}" berhasil diunggah dan terhubung otomatis ke Google Sheets, Direktori Publik, serta Data User!`
       );
       setSuccessAlertOpen(true);
     } catch (err) {
@@ -337,8 +396,24 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
         asesorList.map((a) => (a.id === selectedAsesor.id ? payload : a))
       );
       setSuccessMessage(
-        'Perubahan data & foto Asesor Kompetensi berhasil disimpan dan terhubung otomatis ke Direktori Publik, Data User, Jadwal Uji, serta Data Asesi!'
+        'Perubahan data, foto & relasi skema Asesor Kompetensi berhasil disimpan ke Google Sheets!'
       );
+    }
+
+    if (setAsesorSkemaList) {
+      const normalizedModalRelations: AsesorSkemaRelation[] = modalRelations.map((rel) => ({
+        ...rel,
+        id: sanitizeSafeId(`${payload.id}__${rel.skemaId}`, rel.id),
+        asesorId: payload.id,
+        asesorName: payload.nama,
+        asesorNoReg: payload.noReg || payload.nomerMet,
+        asesorEmail: payload.email && payload.email !== '-' ? payload.email : undefined
+      }));
+      setAsesorSkemaList((prev) => {
+        const base = prev.length > 0 ? prev : effectiveRelations;
+        const others = base.filter((r) => r.asesorId !== payload.id);
+        return [...others, ...normalizedModalRelations];
+      });
     }
 
     setCrudModalOpen(false);
@@ -365,6 +440,9 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
   const handleDeleteConfirm = () => {
     if (deletingId) {
       setAsesorList(asesorList.filter((a) => a.id !== deletingId));
+      if (setAsesorSkemaList) {
+        setAsesorSkemaList((prev) => prev.filter((r) => r.asesorId !== deletingId));
+      }
       setSuccessMessage('Data Asesor Kompetensi berhasil dihapus!');
       setSuccessAlertOpen(true);
     }
@@ -620,7 +698,7 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
           </div>
 
           <p className="text-[11px] text-gray-500">
-            Klik ikon kamera / thumbnail foto pada baris untuk langsung mengunggah Foto Asesor ke Firestore.
+            Klik ikon kamera / thumbnail foto pada baris untuk langsung mengunggah Foto Asesor ke database Google Sheets.
           </p>
         </div>
 
@@ -759,16 +837,51 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          {row.kompetensiTeknisKodeSkema && row.kompetensiTeknisKodeSkema !== '-' && (
-                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-bold mb-0.5">
-                              {row.kompetensiTeknisKodeSkema}
-                            </span>
-                          )}
-                          <div className="text-gray-800 font-medium line-clamp-2 max-w-[240px]">
-                            {row.kompetensiTeknisSkema && row.kompetensiTeknisSkema !== '-'
-                              ? row.kompetensiTeknisSkema
-                              : row.bidangKeahlian || '-'}
-                          </div>
+                          {(() => {
+                            const rels = effectiveRelations.filter((r) => r.asesorId === row.id);
+                            if (rels.length > 0) {
+                              return (
+                                <div className="space-y-1 max-w-[260px]">
+                                  {rels.map((rel) => {
+                                    const isExpired =
+                                      Boolean(rel.tanggalSertifikatBerakhir) &&
+                                      /^\d{4}-\d{2}-\d{2}$/.test(rel.tanggalSertifikatBerakhir!) &&
+                                      rel.tanggalSertifikatBerakhir! < todayIso;
+                                    const badgeTone =
+                                      rel.status === 'Nonaktif' || isExpired
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-blue-50 text-blue-800 border-blue-200';
+                                    return (
+                                      <div
+                                        key={rel.id}
+                                        className={`px-2 py-1 rounded-lg border text-[10px] leading-snug ${badgeTone}`}
+                                      >
+                                        <div className="font-mono font-bold">
+                                          {rel.kodeSkema}
+                                          {isExpired ? ' · Kedaluwarsa' : rel.status === 'Nonaktif' ? ' · Nonaktif' : ''}
+                                        </div>
+                                        <div className="truncate font-medium">{rel.namaSkema}</div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            }
+                            return (
+                              <>
+                                {row.kompetensiTeknisKodeSkema && row.kompetensiTeknisKodeSkema !== '-' && (
+                                  <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-bold mb-0.5">
+                                    {row.kompetensiTeknisKodeSkema}
+                                  </span>
+                                )}
+                                <div className="text-gray-800 font-medium line-clamp-2 max-w-[240px]">
+                                  {row.kompetensiTeknisSkema && row.kompetensiTeknisSkema !== '-'
+                                    ? row.kompetensiTeknisSkema
+                                    : row.bidangKeahlian || '-'}
+                                </div>
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-3 text-center">
                           <span
@@ -1180,7 +1293,7 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
                       Foto Profil Asesor Kompetensi
                     </h4>
                     <p className="text-[11px] text-gray-600 leading-relaxed max-w-md">
-                      Unggah pas foto asesor (.jpg, .png, .webp). Foto otomatis dikompresi agar cepat dimuat dan tersimpan permanen di Firebase Firestore.
+                      Unggah pas foto asesor (.jpg, .png, .webp). Foto otomatis dikompresi agar cepat dimuat dan tersimpan permanen di database Google Sheets.
                     </p>
                     {photoError && (
                       <p className="text-[11px] font-semibold text-rose-600 flex items-center gap-1">
@@ -1262,6 +1375,198 @@ export const AsesorMasterView: React.FC<AsesorMasterViewProps> = ({
                   </div>
                 </div>
               ))}
+
+              {/* Multi-Scheme Relations (asesor_skema) */}
+              <div className="border border-indigo-200 rounded-xl p-4 space-y-3 bg-indigo-50/30">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-100 pb-2">
+                  <div>
+                    <h4 className="font-bold text-xs text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
+                      <Link2 className="w-4 h-4 text-indigo-600" />
+                      Relasi Skema Sertifikasi (Koleksi asesor_skema)
+                    </h4>
+                    <p className="text-[11px] text-gray-600 mt-0.5">
+                      Satu asesor dapat mengampu beberapa skema sertifikasi. Hanya skema berstatus <strong>Aktif</strong> dengan sertifikat berlaku yang muncul di Generator Jadwal Otomatis.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-800 font-bold text-[11px] shrink-0">
+                    {modalRelations.length} Skema Terhubung
+                  </span>
+                </div>
+
+                {modalRelations.length > 0 ? (
+                  <div className="space-y-2">
+                    {modalRelations.map((rel) => {
+                      const isExpired =
+                        Boolean(rel.tanggalSertifikatBerakhir) &&
+                        /^\d{4}-\d{2}-\d{2}$/.test(rel.tanggalSertifikatBerakhir!) &&
+                        rel.tanggalSertifikatBerakhir! < todayIso;
+                      return (
+                        <div
+                          key={rel.id}
+                          className="bg-white border border-gray-200 rounded-xl p-3 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center"
+                        >
+                          <div className="md:col-span-5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                {rel.kodeSkema}
+                              </span>
+                              {isExpired && (
+                                <span className="font-bold text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                                  Kedaluwarsa
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-bold text-gray-900 mt-1">{rel.namaSkema}</div>
+                          </div>
+                          <div className="md:col-span-2">
+                            <label className="block text-[10px] font-semibold text-gray-500 mb-0.5">
+                              Berlaku Dari
+                            </label>
+                            <input
+                              type="date"
+                              disabled={crudMode === 'detail'}
+                              value={rel.tanggalSertifikatBerlaku || ''}
+                              onChange={(e) =>
+                                setModalRelations((prev) =>
+                                  prev.map((item) =>
+                                    item.id === rel.id
+                                      ? { ...item, tanggalSertifikatBerlaku: e.target.value }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full px-2 py-1.5 bg-white border border-gray-300 rounded-lg text-[11px] disabled:bg-gray-100"
+                            />
+                          </div>
+                          <div className="md:col-span-2">
+                            <label className="block text-[10px] font-semibold text-gray-500 mb-0.5">
+                              Berakhir Pada
+                            </label>
+                            <input
+                              type="date"
+                              disabled={crudMode === 'detail'}
+                              value={rel.tanggalSertifikatBerakhir || ''}
+                              onChange={(e) =>
+                                setModalRelations((prev) =>
+                                  prev.map((item) =>
+                                    item.id === rel.id
+                                      ? { ...item, tanggalSertifikatBerakhir: e.target.value }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full px-2 py-1.5 bg-white border border-gray-300 rounded-lg text-[11px] disabled:bg-gray-100"
+                            />
+                          </div>
+                          <div className="md:col-span-2">
+                            <label className="block text-[10px] font-semibold text-gray-500 mb-0.5">
+                              Status Relasi
+                            </label>
+                            <select
+                              disabled={crudMode === 'detail'}
+                              value={rel.status}
+                              onChange={(e) =>
+                                setModalRelations((prev) =>
+                                  prev.map((item) =>
+                                    item.id === rel.id
+                                      ? {
+                                          ...item,
+                                          status:
+                                            e.target.value === 'Nonaktif' ? 'Nonaktif' : 'Aktif'
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full px-2 py-1.5 bg-white border border-gray-300 rounded-lg text-[11px] font-semibold disabled:bg-gray-100"
+                            >
+                              <option value="Aktif">Aktif</option>
+                              <option value="Nonaktif">Nonaktif</option>
+                            </select>
+                          </div>
+                          {crudMode !== 'detail' && (
+                            <div className="md:col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setModalRelations((prev) =>
+                                    prev.filter((item) => item.id !== rel.id)
+                                  )
+                                }
+                                className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg"
+                                title="Hapus relasi skema"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    Belum ada relasi skema tertaut pada asesor ini. Tambahkan skema di bawah agar asesor dapat dipilih pada Generator Jadwal Otomatis.
+                  </p>
+                )}
+
+                {crudMode !== 'detail' && skemaList.length > 0 && (
+                  <div className="bg-white border border-indigo-200 rounded-xl p-3 grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                    <div className="md:col-span-5">
+                      <label className="block text-[10px] font-bold text-gray-700 mb-1">
+                        Tambah Skema Sertifikasi
+                      </label>
+                      <select
+                        value={newRelSkemaId}
+                        onChange={(e) => setNewRelSkemaId(e.target.value)}
+                        className="w-full px-2.5 py-2 bg-gray-50 border border-gray-300 rounded-lg text-xs"
+                      >
+                        <option value="">-- Pilih Skema untuk Ditautkan --</option>
+                        {skemaList
+                          .filter((s) => !modalRelations.some((r) => r.skemaId === s.id))
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.kodeSkema} · {s.namaSkema}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className="block text-[10px] font-bold text-gray-700 mb-1">
+                        Sertifikat Berlaku
+                      </label>
+                      <input
+                        type="date"
+                        value={newRelBerlaku}
+                        onChange={(e) => setNewRelBerlaku(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-gray-50 border border-gray-300 rounded-lg text-xs"
+                      />
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className="block text-[10px] font-bold text-gray-700 mb-1">
+                        Berakhir Pada
+                      </label>
+                      <input
+                        type="date"
+                        value={newRelBerakhir}
+                        onChange={(e) => setNewRelBerakhir(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-gray-50 border border-gray-300 rounded-lg text-xs"
+                      />
+                    </div>
+                    <div className="md:col-span-1">
+                      <button
+                        type="button"
+                        onClick={handleAddModalRelation}
+                        disabled={!newRelSkemaId}
+                        className="w-full px-2.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold rounded-lg text-xs flex items-center justify-center"
+                        title="Tambahkan Skema"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="border border-gray-200 rounded-xl p-4 bg-slate-50/40">
                 <label className="block font-semibold text-gray-700 mb-1">Status Asesor</label>

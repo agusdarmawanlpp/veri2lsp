@@ -22,7 +22,7 @@ import {
   GraduationCap,
   Trash2
 } from 'lucide-react';
-import { auth } from '../../firebase';
+import { isSheetsSessionActive } from '../../utils/sheetsApiClient';
 import {
   CbtExamAttemptRecord,
   deleteCbtAttemptFromFirestore,
@@ -332,11 +332,10 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
 
   useEffect(() => {
     if (cbtAttempts !== undefined) return;
-    const fbUser = auth.currentUser;
-    if (!fbUser || !fbUser.emailVerified) return;
+    if (!currentUser || !isSheetsSessionActive()) return;
     const unsub = subscribeCbtAttempts(
-      fbUser.uid,
-      fbUser.email,
+      currentUser.id,
+      currentUser.email,
       (records) => setLocalAttempts(records),
       (err) => {
         setToastState({
@@ -347,8 +346,10 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
         });
       }
     );
-    return () => unsub();
-  }, [cbtAttempts]);
+    return () => {
+      unsub();
+    };
+  }, [cbtAttempts, currentUser]);
 
   // Tab Visibility Proctoring Surveillance
   useEffect(() => {
@@ -367,9 +368,8 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
       await onSaveAttempt(record);
       return;
     }
-    const uid = auth.currentUser?.uid || currentUser?.id;
-    if (auth.currentUser && auth.currentUser.emailVerified && uid) {
-      await saveCbtAttemptToFirestore(record, uid);
+    if (currentUser?.id && isSheetsSessionActive()) {
+      await saveCbtAttemptToFirestore(record, currentUser.id);
     }
   };
 
@@ -378,7 +378,7 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
       await onDeleteAttempt(id);
       return;
     }
-    if (auth.currentUser && auth.currentUser.emailVerified) {
+    if (isSheetsSessionActive()) {
       await deleteCbtAttemptFromFirestore(id);
     }
   };
@@ -418,15 +418,14 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
     });
     const total = scheme.questions.length;
     const score = total > 0 ? Math.round((correct / total) * 100) : 0;
-    const fbUser = auth.currentUser;
     return {
       id: attemptId,
       schemeId: scheme.id,
       kodeSkema: scheme.kodeSkema,
       namaSkema: scheme.namaSkema,
-      asesiUid: fbUser?.uid || currentUser?.id || 'guest',
-      asesiEmail: currentUser?.email || fbUser?.email || '',
-      asesiName: currentUser?.name || fbUser?.displayName || 'Peserta Sertifikasi',
+      asesiUid: currentUser?.id || 'guest',
+      asesiEmail: currentUser?.email || '',
+      asesiName: currentUser?.name || 'Peserta Sertifikasi',
       npmNidn: currentUser?.npmNidn || currentUser?.username || '-',
       answers: stringAnswers,
       correctCount: correct,
@@ -463,7 +462,7 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
         isOpen: true,
         type: 'error',
         title: 'Gagal Memulai Sesi Ujian di Database',
-        message: err instanceof Error ? err.message : 'Terjadi kesalahan koneksi Firestore.'
+        message: err instanceof Error ? err.message : 'Terjadi kesalahan koneksi Google Sheets.'
       });
     }
   };
@@ -498,7 +497,7 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
         isOpen: true,
         type: 'success',
         title: 'Hasil Ujian CBT Tersimpan',
-        message: 'Nilai dan log proctoring Anda telah disimpan ke Firebase Firestore.'
+        message: 'Nilai dan log proctoring Anda telah disimpan ke Google Sheets.'
       });
     } catch (err) {
       setToastState({
@@ -905,7 +904,7 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
 
               <div className="p-4 bg-blue-50/60 rounded-2xl border border-blue-100">
                 <span className="text-[11px] font-semibold text-blue-700 uppercase">Status Verifikasi</span>
-                <p className="text-base font-bold text-blue-900 mt-1">Tersimpan di Firestore</p>
+                <p className="text-base font-bold text-blue-900 mt-1">Tersimpan di Google Sheets</p>
                 <p className="text-[10px] text-blue-600 font-mono truncate">ID Sesi: {activeAttemptId || 'CBT-SESSION'}</p>
               </div>
             </div>
@@ -973,7 +972,7 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <span className="px-3 py-1 bg-blue-50 text-[#0D6EFD] font-bold text-xs rounded-full border border-blue-100">
-                  {resolvedAttempts.length} Sesi Ujian Tercatat di Firestore
+                  {resolvedAttempts.length} Sesi Ujian Tercatat di Google Sheets
                 </span>
               </div>
             </div>
@@ -996,7 +995,7 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
                   {resolvedAttempts.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="p-8 text-center text-gray-400">
-                        Belum ada riwayat pengerjaan ujian CBT di Firestore. Silakan pilih skema dan mulai ujian untuk mencatat sesi baru.
+                        Belum ada riwayat pengerjaan ujian CBT. Silakan pilih skema dan mulai ujian untuk mencatat sesi baru.
                       </td>
                     </tr>
                   ) : (
@@ -1072,7 +1071,7 @@ export const UjianOnlineView: React.FC<UjianOnlineViewProps> = ({
                               </button>
                               {(currentUser?.role === 'admin' ||
                                 currentUser?.role === 'asesor' ||
-                                attempt.asesiUid === auth.currentUser?.uid) && (
+                                attempt.asesiUid === currentUser?.id) && (
                                 <button
                                   type="button"
                                   onClick={() => void removeAttempt(attempt.id)}

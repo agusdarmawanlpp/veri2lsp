@@ -27,9 +27,11 @@ import {
   Laptop,
   ShieldCheck,
   Cloud,
-  BookOpen
+  ArrowLeftRight,
+  LogIn
 } from 'lucide-react';
 import { Role, RoleMenuPermissions, User } from '../../types';
+import { ImpersonationOrigin } from '../../utils/sheetsApiClient';
 import { isMenuAllowed, ROLE_META } from '../../utils/roleMenuConfig';
 import { LSP_LOGO_URL } from '../../utils/brandAssets';
 
@@ -41,6 +43,11 @@ interface DashboardLayoutProps {
   onBackToPublic: () => void;
   rolePermissions: RoleMenuPermissions;
   onSwitchRole?: (role: Role) => void;
+  simulatableUsers?: User[];
+  onSimulateUser?: (userId: string) => void;
+  onExitSimulation?: () => void;
+  impersonatingAdmin?: ImpersonationOrigin | null;
+  simulatingLoading?: boolean;
   children: React.ReactNode;
 }
 
@@ -52,13 +59,18 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   onBackToPublic,
   rolePermissions,
   onSwitchRole,
+  simulatableUsers = [],
+  onSimulateUser,
+  onExitSimulation,
+  impersonatingAdmin,
+  simulatingLoading = false,
   children
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [openSubmenus, setOpenSubmenus] = useState<{ [key: string]: boolean }>({
+    userMgmt: true,
     master: true,
-    pelaksanaan: true,
-    suratTugas: true
+    pelaksanaan: true
   });
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -67,12 +79,18 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     setOpenSubmenus((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const masterDataSubmenus = [
+  const userManagementSubmenus = [
     { id: 'master-user', label: 'Data User' },
+    { id: 'master-user-auth-sync', label: 'Status Akun & Log Aktivitas' }
+  ];
+
+  const masterDataSubmenus = [
     { id: 'master-asesi', label: 'Data Asesi' },
     { id: 'master-asesor', label: 'Data Asesor' },
-    { id: 'master-skema', label: 'Skema Sertifikasi' },
+    { id: 'master-skema', label: 'Daftar Skema Sertifikasi' },
     { id: 'master-unit', label: 'Unit Kompetensi' },
+    { id: 'master-skema-dokumen', label: 'Dokumen Skema' },
+    { id: 'master-skema-asesor', label: 'Pemetaan Skema Asesor' },
     { id: 'master-elemen', label: 'Elemen Kompetensi' },
     { id: 'master-kuk', label: 'KUK (Kriteria Unjuk Kerja)' },
     { id: 'master-pokja', label: 'Kelompok Kerja' },
@@ -99,11 +117,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     { id: 'pelaksanaan-keputusan', label: 'Keputusan Asesmen (K/BK)' },
   ];
 
-  const suratTugasSubmenus = [
-    { id: 'surat-tugas-daftar', label: 'Daftar Surat Tugas' },
-    { id: 'surat-tugas-buat', label: 'Buat Surat Tugas' },
-    { id: 'surat-tugas-riwayat', label: 'Riwayat Surat Tugas' }
-  ];
+  const visibleUserMgmtSubmenus = userManagementSubmenus.filter((sub) =>
+    isMenuAllowed(user.role, sub.id, rolePermissions)
+  );
 
   const visibleMasterSubmenus = masterDataSubmenus.filter((sub) =>
     isMenuAllowed(user.role, sub.id, rolePermissions)
@@ -113,16 +129,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     isMenuAllowed(user.role, sub.id, rolePermissions)
   );
 
-  const visibleSuratTugasSubmenus = suratTugasSubmenus.filter((sub) =>
-    isMenuAllowed(user.role, sub.id, rolePermissions)
-  );
-
   const canDashboard = isMenuAllowed(user.role, 'dashboard', rolePermissions);
   const canUjianOnline = isMenuAllowed(user.role, 'ujian-online', rolePermissions);
   const canSertifikat = isMenuAllowed(user.role, 'sertifikat', rolePermissions);
   const canLaporan = isMenuAllowed(user.role, 'laporan', rolePermissions);
   const canDatabaseDrive = isMenuAllowed(user.role, 'database-drive', rolePermissions);
-  const canManualBook = isMenuAllowed(user.role, 'manual-book', rolePermissions);
   const canPengaturanRole = isMenuAllowed(user.role, 'pengaturan-role', rolePermissions);
   const canPengaturan = isMenuAllowed(user.role, 'pengaturan', rolePermissions);
 
@@ -174,8 +185,38 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             />
           </div>
 
-          {/* Role Switcher (Simulasi Cepat) */}
-          {onSwitchRole && (
+          {/* Simulasi Masuk ke Akun Pengguna (Server-Verified) */}
+          {onSimulateUser && simulatableUsers.length > 0 ? (
+            <div className="hidden lg:flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-xl border border-gray-200 text-[11px] max-w-[280px]">
+              <LogIn className="w-3.5 h-3.5 text-[#0D6EFD] shrink-0" />
+              <span className="text-gray-500 font-semibold shrink-0">Simulasi:</span>
+              <select
+                value={user.id}
+                disabled={simulatingLoading}
+                onChange={(e) => {
+                  const targetId = e.target.value;
+                  if (targetId && targetId !== user.id) {
+                    onSimulateUser(targetId);
+                  }
+                }}
+                className="bg-transparent font-bold text-[#0D6EFD] focus:outline-none cursor-pointer truncate max-w-[185px] disabled:opacity-50"
+                title="Masuk ke dalam akun masing-masing pengguna untuk simulasi"
+              >
+                {impersonatingAdmin && (
+                  <option value={impersonatingAdmin.id}>
+                    [Admin Utama] {impersonatingAdmin.name} (@{impersonatingAdmin.username})
+                  </option>
+                )}
+                {simulatableUsers
+                  .filter((u) => u.status !== 'Nonaktif' && u.isActive !== false && u.is_active !== false)
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      [{ROLE_META[u.role]?.shortLabel || u.role}] {u.name} ({u.username})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ) : onSwitchRole ? (
             <div className="hidden lg:flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-xl border border-gray-200 text-[11px]">
               <span className="text-gray-500 font-semibold">Role:</span>
               <select
@@ -191,7 +232,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 <option value="pimpinan">Pimpinan</option>
               </select>
             </div>
-          )}
+          ) : null}
 
           {/* Back to Public Web */}
           <button
@@ -294,6 +335,60 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         </div>
       </header>
 
+      {/* Banner Mode Simulasi Akun */}
+      {impersonatingAdmin && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="px-2 py-0.5 rounded bg-amber-200 text-amber-900 font-bold text-[10px] uppercase tracking-wider shrink-0">
+              Mode Simulasi Akun
+            </span>
+            <p className="truncate">
+              Sedang masuk sebagai <strong>{user.name}</strong> (
+              <code className="font-mono font-semibold">@{user.username}</code> ·{' '}
+              <strong>{ROLE_META[user.role]?.shortLabel || user.role}</strong>) dari sesi Admin{' '}
+              <strong>{impersonatingAdmin.name}</strong>.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onSimulateUser && simulatableUsers.length > 0 && (
+              <div className="flex items-center gap-1 bg-white border border-amber-300 rounded-lg px-2 py-1 lg:hidden">
+                <ArrowLeftRight className="w-3.5 h-3.5 text-amber-700" />
+                <select
+                  value={user.id}
+                  disabled={simulatingLoading}
+                  onChange={(e) => {
+                    const targetId = e.target.value;
+                    if (targetId && targetId !== user.id) {
+                      onSimulateUser(targetId);
+                    }
+                  }}
+                  className="text-[11px] font-semibold bg-transparent focus:outline-none max-w-[170px]"
+                >
+                  {simulatableUsers
+                    .filter((u) => u.status !== 'Nonaktif' && u.isActive !== false && u.is_active !== false)
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        [{ROLE_META[u.role]?.shortLabel || u.role}] {u.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+            {onExitSimulation && (
+              <button
+                type="button"
+                disabled={simulatingLoading}
+                onClick={onExitSimulation}
+                className="px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-950 text-white font-semibold text-[11px] inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                {simulatingLoading ? 'Mengalihkan...' : 'Kembali ke Akun Admin'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Container Layout */}
       <div className="flex-1 flex overflow-hidden">
         {/* Sidebar Navigation */}
@@ -326,9 +421,16 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-white truncate">{user.name}</p>
-                  <span className="inline-block text-[9px] font-bold text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800/80 uppercase">
-                    {ROLE_META[user.role]?.shortLabel || user.role}
-                  </span>
+                  <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                    <span className="inline-block text-[9px] font-bold text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800/80 uppercase">
+                      {ROLE_META[user.role]?.shortLabel || user.role}
+                    </span>
+                    {impersonatingAdmin && (
+                      <span className="inline-block text-[9px] font-bold text-amber-300 bg-amber-950/80 px-1.5 py-0.5 rounded border border-amber-700/70 uppercase">
+                        Simulasi
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -370,6 +472,43 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                     </span>
                   </span>
                 </button>
+              )}
+
+              {/* Manajemen Pengguna Collapsible Submenu */}
+              {visibleUserMgmtSubmenus.length > 0 && (
+                <div className="pt-2">
+                  <button
+                    onClick={() => toggleSubmenu('userMgmt')}
+                    className="w-full flex items-center justify-between px-3 py-1.5 text-gray-500 hover:text-white font-bold uppercase tracking-wider text-[10px]"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Users className="w-3.5 h-3.5 text-sky-400" /> Manajemen Pengguna
+                    </span>
+                    {openSubmenus.userMgmt ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  {openSubmenus.userMgmt && (
+                    <div className="ml-2 pl-3 border-l border-gray-700/60 space-y-1 mt-1">
+                      {visibleUserMgmtSubmenus.map((sub) => (
+                        <button
+                          key={sub.id}
+                          onClick={() => onSelectMenu(sub.id)}
+                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors ${
+                            activeMenu === sub.id
+                              ? 'bg-[#0D6EFD] text-white font-bold'
+                              : 'text-gray-400 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          {sub.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* Master Data Collapsible Submenu */}
@@ -438,39 +577,6 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 </div>
               )}
 
-              {/* Surat Tugas Asesor Collapsible Submenu */}
-              {visibleSuratTugasSubmenus.length > 0 && (
-                <div className="pt-2">
-                  <button
-                    onClick={() => toggleSubmenu('suratTugas')}
-                    className="w-full flex items-center justify-between px-3 py-1.5 text-gray-500 hover:text-white font-bold uppercase tracking-wider text-[10px]"
-                  >
-                    <span className="flex items-center gap-2">
-                      <FileText className="w-3.5 h-3.5 text-amber-400" /> Surat Tugas Asesor
-                    </span>
-                    {openSubmenus.suratTugas ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                  </button>
-
-                  {openSubmenus.suratTugas && (
-                    <div className="ml-2 pl-3 border-l border-gray-700/60 space-y-1 mt-1">
-                      {visibleSuratTugasSubmenus.map((sub) => (
-                        <button
-                          key={sub.id}
-                          onClick={() => onSelectMenu(sub.id)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors ${
-                            activeMenu === sub.id
-                              ? 'bg-[#0D6EFD] text-white font-bold'
-                              : 'text-gray-400 hover:text-white hover:bg-white/5'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
               {/* Sertifikat Menu */}
               {canSertifikat && (
                 <button
@@ -512,22 +618,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                   }`}
                 >
                   <Cloud className="w-4 h-4 text-emerald-400" />
-                  <span>Database Sheet &amp; Drive</span>
-                </button>
-              )}
-
-              {/* Manual Book & Panduan Menu */}
-              {canManualBook && (
-                <button
-                  onClick={() => onSelectMenu('manual-book')}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold transition-all ${
-                    activeMenu === 'manual-book'
-                      ? 'bg-[#0D6EFD] text-white shadow-md'
-                      : 'text-blue-200 hover:text-white hover:bg-white/5'
-                  }`}
-                >
-                  <BookOpen className="w-4 h-4 text-blue-400" />
-                  <span>Manual Book &amp; Panduan</span>
+                  <span>Database Google Sheets</span>
                 </button>
               )}
 

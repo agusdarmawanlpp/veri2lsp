@@ -17,17 +17,28 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { INITIAL_APL01 } from '../../data/mockData';
-import { APL01Data, APL01ExtraDoc, Asesi, SkemaSertifikasi, User } from '../../types';
+import {
+  APL01Data,
+  APL01ExtraDoc,
+  Asesi,
+  Asesor,
+  AsesorSkemaRelation,
+  SkemaSertifikasi,
+  User
+} from '../../types';
 import { Dropzone, DropzoneUploadPayload } from '../common/Dropzone';
 import { SignaturePad } from '../common/SignaturePad';
 import { SweetAlert } from '../common/SweetAlert';
 import { APL01_MAIN_DOC_DEFS } from '../../utils/apl01Storage';
 import { exportFrApl01FormPdf } from '../../utils/apl01PdfExport';
+import { getSkemasForRole } from '../../utils/skemaAccess';
 
 interface APL01FormProps {
   currentUser?: User | null;
   skemaList?: SkemaSertifikasi[];
   asesiList?: Asesi[];
+  asesorList?: Asesor[];
+  asesorSkemaList?: AsesorSkemaRelation[];
   submissions?: APL01Data[];
   onSaveSubmission?: (data: APL01Data) => void;
   onNavigateToApl02?: () => void;
@@ -82,8 +93,11 @@ const buildInitialApl01ForUser = (
     };
   }
 
+  const activeSkemaPool = skemaList.filter((s) => s.status === 'Aktif');
   const defaultSkema =
-    skemaList.find((s) => s.id === matchedAsesi?.skemaId) || skemaList[0];
+    skemaList.find((s) => s.id === matchedAsesi?.skemaId) ||
+    activeSkemaPool[0] ||
+    skemaList[0];
 
   return {
     id: `APL01-${currentUser.id}`,
@@ -174,6 +188,8 @@ export const APL01Form: React.FC<APL01FormProps> = ({
   currentUser,
   skemaList = [],
   asesiList = [],
+  asesorList = [],
+  asesorSkemaList = [],
   submissions = [],
   onSaveSubmission,
   onNavigateToApl02
@@ -671,36 +687,46 @@ export const APL01Form: React.FC<APL01FormProps> = ({
 
             <div>
               <label className="block font-semibold text-gray-700 mb-1">Skema Sertifikasi Pilihan</label>
-              {skemaList.length > 0 ? (
-                <select
-                  value={aplData.namaSkema}
-                  onChange={(e) => {
-                    const selected = skemaList.find((s) => s.namaSkema === e.target.value);
-                    setAplData({
-                      ...aplData,
-                      skemaId: selected?.id || aplData.skemaId,
-                      namaSkema: e.target.value
-                    });
-                  }}
-                  className="w-full px-3 py-2 bg-blue-50/80 border border-blue-200 text-blue-900 font-bold rounded-xl focus:outline-none focus:border-blue-600"
-                >
-                  {!skemaList.some((s) => s.namaSkema === aplData.namaSkema) && (
-                    <option value={aplData.namaSkema}>{aplData.namaSkema}</option>
-                  )}
-                  {skemaList.map((s) => (
-                    <option key={s.id} value={s.namaSkema}>
-                      {s.kodeSkema} — {s.namaSkema}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  readOnly
-                  value={aplData.namaSkema}
-                  className="w-full px-3 py-2 bg-blue-50/80 border border-blue-200 text-blue-900 font-bold rounded-xl"
-                />
-              )}
+              {(() => {
+                const selectableSkema = getSkemasForRole(
+                  skemaList,
+                  currentUser,
+                  asesorList,
+                  asesorSkemaList,
+                  { activeOnly: true, preserveSelectedId: aplData.skemaId }
+                );
+                return selectableSkema.length > 0 ? (
+                  <select
+                    value={aplData.namaSkema}
+                    onChange={(e) => {
+                      const selected = selectableSkema.find((s) => s.namaSkema === e.target.value);
+                      setAplData({
+                        ...aplData,
+                        skemaId: selected?.id || aplData.skemaId,
+                        namaSkema: e.target.value
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-blue-50/80 border border-blue-200 text-blue-900 font-bold rounded-xl focus:outline-none focus:border-blue-600"
+                  >
+                    {!selectableSkema.some((s) => s.namaSkema === aplData.namaSkema) && (
+                      <option value={aplData.namaSkema}>{aplData.namaSkema}</option>
+                    )}
+                    {selectableSkema.map((s) => (
+                      <option key={s.id} value={s.namaSkema}>
+                        {s.kodeSkema ? `${s.kodeSkema} — ${s.namaSkema}` : s.namaSkema}
+                        {s.status === 'Nonaktif' ? ' (Nonaktif - Riwayat)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    readOnly
+                    value={aplData.namaSkema}
+                    className="w-full px-3 py-2 bg-blue-50/80 border border-blue-200 text-blue-900 font-bold rounded-xl"
+                  />
+                );
+              })()}
             </div>
 
             <div>

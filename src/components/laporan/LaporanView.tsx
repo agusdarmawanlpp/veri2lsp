@@ -385,7 +385,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
             {summary.activeTuks || tukList.length} Lokasi TUK
           </p>
           <span className="text-[10px] text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded">
-            Data Live Firestore
+            Data Live Google Sheets
           </span>
         </div>
       </div>

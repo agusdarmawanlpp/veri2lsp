@@ -58,6 +58,8 @@ interface LandingPageProps {
   asesorList?: Asesor[];
   asesiCount?: number;
   asesorCount?: number;
+  skemaCount?: number;
+  sertifikatCount?: number;
   sertifikatList?: SertifikatData[];
   lspProfile?: LspProfileConfig;
 }
@@ -71,6 +73,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   asesorList,
   asesiCount,
   asesorCount,
+  skemaCount,
+  sertifikatCount,
   sertifikatList = [],
   lspProfile
 }) => {
@@ -84,7 +88,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     cert?: SertifikatData;
   } | null>(null);
 
-  const activeSkemaList = skemaList && skemaList.length > 0 ? skemaList : INITIAL_SKEMA;
+  const activeSkemaList = (skemaList !== undefined ? skemaList : INITIAL_SKEMA).filter(
+    (s) => s.status !== 'Nonaktif'
+  );
   const activeJadwalList = jadwalList && jadwalList.length > 0 ? jadwalList : INITIAL_JADWAL;
   const activeAsesorList = asesorList !== undefined ? asesorList : INITIAL_ASESOR;
 
@@ -233,7 +239,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </div>
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-400">Total Skema Terverifikasi:</span>
-                      <span className="text-white font-bold">{activeSkemaList.length} Skema Sertifikasi</span>
+                      <span className="text-white font-bold">
+                        {skemaCount ?? activeSkemaList.length} Skema Sertifikasi
+                      </span>
                     </div>
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-400">Tempat Uji Kompetensi (TUK):</span>
@@ -319,7 +327,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <BookOpen className="w-5 h-5" />
             </div>
             <p className="text-2xl sm:text-3xl font-extrabold text-gray-900">
-              {activeSkemaList.length}
+              {(skemaCount ?? activeSkemaList.length).toLocaleString('id-ID')}
             </p>
             <p className="text-xs font-medium text-gray-500">Skema Sertifikasi</p>
           </div>
@@ -329,7 +337,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <FileCheck className="w-5 h-5" />
             </div>
             <p className="text-2xl sm:text-3xl font-extrabold text-gray-900">
-              {sertifikatList.filter((s) => s.status !== 'Dicabut').length.toLocaleString('id-ID')}
+              {(
+                sertifikatCount ??
+                sertifikatList.filter((s) => s.status !== 'Dicabut').length
+              ).toLocaleString('id-ID')}
             </p>
             <p className="text-xs font-medium text-gray-500">Sertifikat Terbit BNSP</p>
           </div>

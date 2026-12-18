@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Edit,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
+  FileText,
   FolderKanban,
   FolderTree,
   Layers,
@@ -15,14 +19,19 @@ import {
   Shuffle,
   Table2,
   Trash2,
+  Upload,
   Users,
   X
 } from 'lucide-react';
 import {
+  Asesi,
+  AsesorSkemaRelation,
   ElemenKompetensi,
   KUKItem,
   KelompokKerja,
+  SkemaDokumenRecord,
   SkemaSertifikasi,
+  TUK,
   UnitKompetensi
 } from '../../types';
 import {
@@ -39,6 +48,13 @@ interface SkemaKompetensiMasterViewProps {
   onUpdateSkemaList: (updated: SkemaSertifikasi[]) => void;
   focusLevel?: KompetensiFocusLevel;
   onNavigateToMuk?: (skemaId?: string) => void;
+  asesorSkemaList?: AsesorSkemaRelation[];
+  asesiList?: Asesi[];
+  tukList?: TUK[];
+  skemaDokumenList?: SkemaDokumenRecord[];
+  onUpsertSkemaDokumen?: (docRecord: SkemaDokumenRecord) => void;
+  onNavigateToDokumen?: (skemaId?: string) => void;
+  onNavigateToPemetaanAsesor?: (skemaId?: string) => void;
 }
 
 type DeleteTarget =
@@ -69,10 +85,17 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
   skemaList,
   onUpdateSkemaList,
   focusLevel = 'skema',
-  onNavigateToMuk
+  onNavigateToMuk,
+  asesorSkemaList = [],
+  asesiList = [],
+  tukList = [],
+  skemaDokumenList = [],
+  onUpsertSkemaDokumen,
+  onNavigateToDokumen,
+  onNavigateToPemetaanAsesor
 }) => {
   const [activeTab, setActiveTab] = useState<KompetensiFocusLevel>(focusLevel);
-  const [skemaDisplayMode, setSkemaDisplayMode] = useState<'hierarchy' | 'table'>('hierarchy');
+  const [skemaDisplayMode, setSkemaDisplayMode] = useState<'hierarchy' | 'table'>('table');
   const [selectedSkemaId, setSelectedSkemaId] = useState<string>(
     () => skemaList[0]?.id || ''
   );
@@ -91,8 +114,13 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
   // Filters & search
   const [skemaSearch, setSkemaSearch] = useState('');
   const [skemaCategoryFilter, setSkemaCategoryFilter] = useState('ALL');
+  const [skemaStatusFilter, setSkemaStatusFilter] = useState<'ALL' | 'Aktif' | 'Nonaktif'>('ALL');
   const [skemaLevelFilter, setSkemaLevelFilter] = useState<'ALL' | 'ABOVE4' | 'MAX4'>('ALL');
+  const [skemaPage, setSkemaPage] = useState(1);
+  const skemaItemsPerPage = 10;
   const [treeSearch, setTreeSearch] = useState('');
+
+  const [detailSkema, setDetailSkema] = useState<SkemaSertifikasi | null>(null);
 
   const [pokjaFilterSkemaId, setPokjaFilterSkemaId] = useState('ALL');
   const [pokjaSearch, setPokjaSearch] = useState('');
@@ -138,6 +166,12 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
   const [skemaForm, setSkemaForm] = useState<{
     kodeSkema: string;
     namaSkema: string;
+    nomorRegistrasi: string;
+    versi: string;
+    jenjangKualifikasi: string;
+    tanggalBerlaku: string;
+    dokumenSkemaPdf: string;
+    dokumenSkemaNama: string;
     kategori: string;
     level: number;
     biaya: number;
@@ -147,9 +181,15 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
   }>({
     kodeSkema: '',
     namaSkema: '',
+    nomorRegistrasi: '',
+    versi: '1.0',
+    jenjangKualifikasi: '',
+    tanggalBerlaku: '',
+    dokumenSkemaPdf: '',
+    dokumenSkemaNama: '',
     kategori: 'Teknologi Informasi',
     level: 4,
-    biaya: 450000,
+    biaya: 0,
     status: 'Aktif',
     deskripsi: '',
     persyaratanText: ''
@@ -249,22 +289,71 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
   const isSelectedAbove4 = selectedSkemaLevel > 4;
   const selectedPokjas = selectedSkema?.kelompokKerjaList || [];
 
+  const activeSkemaCount = useMemo(
+    () => skemaList.filter((s) => s.status === 'Aktif').length,
+    [skemaList]
+  );
+
+  const asesorCountBySkema = useMemo(() => {
+    const map: Record<string, Set<string>> = {};
+    asesorSkemaList.forEach((rel) => {
+      if (rel.status === 'Nonaktif') return;
+      if (!map[rel.skemaId]) map[rel.skemaId] = new Set();
+      map[rel.skemaId].add(rel.asesorId);
+    });
+    const counts: Record<string, number> = {};
+    Object.entries(map).forEach(([id, set]) => {
+      counts[id] = set.size;
+    });
+    return counts;
+  }, [asesorSkemaList]);
+
+  const asesiCountBySkema = useMemo(() => {
+    const counts: Record<string, number> = {};
+    skemaList.forEach((sk) => {
+      const targetName = sk.namaSkema.trim().toLowerCase();
+      counts[sk.id] = asesiList.filter(
+        (a) =>
+          a.skemaId === sk.id ||
+          (a.namaSkema && a.namaSkema.trim().toLowerCase() === targetName)
+      ).length;
+    });
+    return counts;
+  }, [skemaList, asesiList]);
+
   const filteredSkemaDirectory = useMemo(() => {
     const q = skemaSearch.trim().toLowerCase();
     return skemaList.filter((s) => {
       const lv = s.level ?? 4;
+      if (skemaStatusFilter !== 'ALL' && s.status !== skemaStatusFilter) return false;
       if (skemaCategoryFilter !== 'ALL' && s.kategori !== skemaCategoryFilter) return false;
       if (skemaLevelFilter === 'ABOVE4' && lv <= 4) return false;
       if (skemaLevelFilter === 'MAX4' && lv > 4) return false;
       if (!q) return true;
       return (
-        s.kodeSkema.toLowerCase().includes(q) ||
+        (s.kodeSkema || '').toLowerCase().includes(q) ||
         s.namaSkema.toLowerCase().includes(q) ||
+        (s.nomorRegistrasi || '').toLowerCase().includes(q) ||
+        (s.jenjangKualifikasi || '').toLowerCase().includes(q) ||
         s.kategori.toLowerCase().includes(q) ||
         `level ${lv}`.includes(q)
       );
     });
-  }, [skemaList, skemaSearch, skemaCategoryFilter, skemaLevelFilter]);
+  }, [skemaList, skemaSearch, skemaStatusFilter, skemaCategoryFilter, skemaLevelFilter]);
+
+  const skemaTotalPages = Math.max(
+    1,
+    Math.ceil(filteredSkemaDirectory.length / skemaItemsPerPage)
+  );
+  const safeSkemaPage = Math.min(skemaPage, skemaTotalPages);
+  const paginatedSkemaDirectory = useMemo(
+    () =>
+      filteredSkemaDirectory.slice(
+        (safeSkemaPage - 1) * skemaItemsPerPage,
+        safeSkemaPage * skemaItemsPerPage
+      ),
+    [filteredSkemaDirectory, safeSkemaPage]
+  );
 
   const filteredSelectedUnits = useMemo(() => {
     if (!selectedSkema) return [];
@@ -647,16 +736,21 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
   // --- CRUD HANDLERS: SKEMA ---
   const openAddSkemaModal = () => {
     setEditingSkemaId(null);
-    const nextIdx = skemaList.length + 1;
     setSkemaForm({
-      kodeSkema: `SKM-NEW-0${nextIdx}`,
+      kodeSkema: '',
       namaSkema: '',
+      nomorRegistrasi: '',
+      versi: '1.0',
+      jenjangKualifikasi: '',
+      tanggalBerlaku: '',
+      dokumenSkemaPdf: '',
+      dokumenSkemaNama: '',
       kategori: categories[0] || 'Teknologi Informasi',
       level: 4,
-      biaya: 450000,
+      biaya: 0,
       status: 'Aktif',
       deskripsi: '',
-      persyaratanText: 'Mahasiswa aktif UNINDRA minimal semester 5\nPas Foto 3x4'
+      persyaratanText: ''
     });
     setSkemaModalOpen(true);
   };
@@ -664,8 +758,14 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
   const openEditSkemaModal = (skema: SkemaSertifikasi) => {
     setEditingSkemaId(skema.id);
     setSkemaForm({
-      kodeSkema: skema.kodeSkema,
+      kodeSkema: skema.kodeSkema || '',
       namaSkema: skema.namaSkema,
+      nomorRegistrasi: skema.nomorRegistrasi || '',
+      versi: skema.versi || '1.0',
+      jenjangKualifikasi: skema.jenjangKualifikasi || '',
+      tanggalBerlaku: skema.tanggalBerlaku || '',
+      dokumenSkemaPdf: skema.dokumenSkemaPdf || '',
+      dokumenSkemaNama: skema.dokumenSkemaNama || '',
       kategori: skema.kategori,
       level: skema.level ?? 4,
       biaya: skema.biaya,
@@ -676,12 +776,53 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
     setSkemaModalOpen(true);
   };
 
+  const handleSkemaPdfUpload = (file: File | undefined) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+      setAlertState({
+        open: true,
+        type: 'warning',
+        title: 'Format Harus PDF',
+        message: 'Dokumen skema hanya menerima file berformat .pdf.'
+      });
+      return;
+    }
+    if (file.size > 480 * 1024) {
+      setAlertState({
+        open: true,
+        type: 'warning',
+        title: 'Ukuran File Terlalu Besar',
+        message:
+          'Untuk lampiran langsung di database maksimal 480 KB. Untuk dokumen PDF besar, masukkan URL HTTPS dokumen pada kolom Tautan PDF.'
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (result.startsWith('data:application/pdf;base64,')) {
+        setSkemaForm((prev) => ({
+          ...prev,
+          dokumenSkemaPdf: result,
+          dokumenSkemaNama: file.name
+        }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSaveSkema = (e: React.FormEvent) => {
     e.preventDefault();
     const persyaratan = skemaForm.persyaratanText
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
+
+    const savedId = editingSkemaId || `SKM-${Date.now()}`;
+    const cleanPdf = skemaForm.dokumenSkemaPdf.trim();
+    const cleanPdfName =
+      skemaForm.dokumenSkemaNama.trim() ||
+      (cleanPdf.startsWith('https://') ? `${skemaForm.namaSkema.trim()}.pdf` : '');
 
     if (editingSkemaId) {
       const updated = normalizeSkemaHierarchy(
@@ -691,6 +832,12 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
                 ...s,
                 kodeSkema: skemaForm.kodeSkema.trim(),
                 namaSkema: skemaForm.namaSkema.trim(),
+                nomorRegistrasi: skemaForm.nomorRegistrasi.trim(),
+                versi: skemaForm.versi.trim() || '1.0',
+                jenjangKualifikasi: skemaForm.jenjangKualifikasi.trim(),
+                tanggalBerlaku: skemaForm.tanggalBerlaku.trim(),
+                dokumenSkemaPdf: cleanPdf,
+                dokumenSkemaNama: cleanPdfName,
                 kategori: skemaForm.kategori.trim() || 'Umum',
                 level: Number(skemaForm.level) || 4,
                 biaya: Number(skemaForm.biaya) || 0,
@@ -707,16 +854,21 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
         type: 'success',
         title: 'Skema Diperbarui',
         message:
-          Number(skemaForm.level) > 4
-            ? `Skema ${skemaForm.namaSkema} (Level ${skemaForm.level}) disimpan. Pembagian unit berdasarkan Kelompok Kerja kini aktif.`
-            : `Data master skema ${skemaForm.namaSkema} (Level ${skemaForm.level}) berhasil disimpan.`
+          skemaForm.status === 'Nonaktif'
+            ? `Skema ${skemaForm.namaSkema} dinonaktifkan. Seluruh data pendaftaran asesi dan jadwal historis tetap tersimpan aman.`
+            : `Data master skema ${skemaForm.namaSkema} berhasil disimpan.`
       });
     } else {
-      const newId = `SKM-${Date.now()}`;
       const newSkema: SkemaSertifikasi = {
-        id: newId,
+        id: savedId,
         kodeSkema: skemaForm.kodeSkema.trim(),
         namaSkema: skemaForm.namaSkema.trim(),
+        nomorRegistrasi: skemaForm.nomorRegistrasi.trim(),
+        versi: skemaForm.versi.trim() || '1.0',
+        jenjangKualifikasi: skemaForm.jenjangKualifikasi.trim(),
+        tanggalBerlaku: skemaForm.tanggalBerlaku.trim(),
+        dokumenSkemaPdf: cleanPdf,
+        dokumenSkemaNama: cleanPdfName,
         kategori: skemaForm.kategori.trim() || 'Umum',
         level: Number(skemaForm.level) || 4,
         jumlahUnit: 0,
@@ -729,15 +881,32 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
       };
       const updated = normalizeSkemaHierarchy([newSkema, ...skemaList]);
       onUpdateSkemaList(updated);
-      setSelectedSkemaId(newId);
+      setSelectedSkemaId(savedId);
       setActiveTab('skema');
       setAlertState({
         open: true,
         type: 'success',
         title: 'Skema Ditambahkan',
-        message: `Skema ${newSkema.namaSkema} (Level ${newSkema.level}) berhasil dibuat.`
+        message: `Skema ${newSkema.namaSkema} berhasil dibuat dengan status ${newSkema.status}.`
       });
     }
+
+    if (cleanPdf && onUpsertSkemaDokumen) {
+      onUpsertSkemaDokumen({
+        id: `SKD-${savedId}`,
+        skemaId: savedId,
+        kodeSkema: skemaForm.kodeSkema.trim(),
+        namaSkema: skemaForm.namaSkema.trim(),
+        judulDokumen: `Dokumen Skema ${skemaForm.namaSkema.trim()}`,
+        versi: skemaForm.versi.trim() || '1.0',
+        tanggalBerlaku: skemaForm.tanggalBerlaku.trim(),
+        fileName: cleanPdfName || `skema-${savedId}.pdf`,
+        fileUrl: cleanPdf,
+        status: skemaForm.status === 'Aktif' ? 'Aktif' : 'Arsip',
+        updatedAtStr: new Date().toISOString().slice(0, 10)
+      });
+    }
+
     setSkemaModalOpen(false);
   };
 
@@ -1777,8 +1946,8 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
             <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
               {stats.totalSkema}
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-              {stats.skemaLevelAbove4} Skema Level &gt; 4
+            <p className="text-[11px] text-emerald-700 font-semibold mt-0.5 tabular-nums">
+              {activeSkemaCount} Aktif · {stats.totalSkema - activeSkemaCount} Nonaktif
             </p>
           </div>
           <BookOpen className="w-5 h-5 text-blue-600 shrink-0" />
@@ -1888,16 +2057,6 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
           {activeTab === 'skema' && (
             <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
               <button
-                onClick={() => setSkemaDisplayMode('hierarchy')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
-                  skemaDisplayMode === 'hierarchy'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <FolderTree className="w-3.5 h-3.5" /> Mode Hierarki
-              </button>
-              <button
                 onClick={() => setSkemaDisplayMode('table')}
                 className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
                   skemaDisplayMode === 'table'
@@ -1905,7 +2064,17 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Table2 className="w-3.5 h-3.5" /> Tabel Skema (Kolom Level)
+                <Table2 className="w-3.5 h-3.5" /> Daftar Skema Sertifikasi
+              </button>
+              <button
+                onClick={() => setSkemaDisplayMode('hierarchy')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors flex items-center gap-1 whitespace-nowrap ${
+                  skemaDisplayMode === 'hierarchy'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FolderTree className="w-3.5 h-3.5" /> Mode Hierarki Unit &amp; KUK
               </button>
             </div>
           )}
@@ -1921,7 +2090,7 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
         </div>
       </div>
 
-      {/* VIEW 1A: TABEL SKEMA KOMPETENSI WITH EXPLICIT LEVEL & KELOMPOK KERJA COLUMNS */}
+      {/* VIEW 1A: TABEL DAFTAR SKEMA SERTIFIKASI */}
       {activeTab === 'skema' && skemaDisplayMode === 'table' && (
         <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1931,14 +2100,32 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
                 <input
                   type="text"
                   value={skemaSearch}
-                  onChange={(e) => setSkemaSearch(e.target.value)}
-                  placeholder="Cari kode, nama skema, level..."
+                  onChange={(e) => {
+                    setSkemaSearch(e.target.value);
+                    setSkemaPage(1);
+                  }}
+                  placeholder="Cari kode, nama skema, no. registrasi..."
                   className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
                 />
               </div>
               <select
+                value={skemaStatusFilter}
+                onChange={(e) => {
+                  setSkemaStatusFilter(e.target.value as 'ALL' | 'Aktif' | 'Nonaktif');
+                  setSkemaPage(1);
+                }}
+                className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+              >
+                <option value="ALL">Semua Status ({skemaList.length})</option>
+                <option value="Aktif">Aktif ({activeSkemaCount})</option>
+                <option value="Nonaktif">Nonaktif ({skemaList.length - activeSkemaCount})</option>
+              </select>
+              <select
                 value={skemaCategoryFilter}
-                onChange={(e) => setSkemaCategoryFilter(e.target.value)}
+                onChange={(e) => {
+                  setSkemaCategoryFilter(e.target.value);
+                  setSkemaPage(1);
+                }}
                 className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
               >
                 <option value="ALL">Semua Kategori</option>
@@ -1950,13 +2137,14 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
               </select>
               <select
                 value={skemaLevelFilter}
-                onChange={(e) =>
-                  setSkemaLevelFilter(e.target.value as 'ALL' | 'ABOVE4' | 'MAX4')
-                }
+                onChange={(e) => {
+                  setSkemaLevelFilter(e.target.value as 'ALL' | 'ABOVE4' | 'MAX4');
+                  setSkemaPage(1);
+                }}
                 className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
               >
                 <option value="ALL">Semua Level</option>
-                <option value="ABOVE4">Level &gt; 4 (Wajib Kelompok Kerja)</option>
+                <option value="ABOVE4">Level &gt; 4 (Pokja)</option>
                 <option value="MAX4">Level ≤ 4</option>
               </select>
             </div>
@@ -1970,128 +2158,165 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-700">
-                  <th className="py-3 px-3 w-12 text-center">No</th>
+                  <th className="py-3 px-3 w-10 text-center">No</th>
                   <th className="py-3 px-3">Kode Skema</th>
-                  <th className="py-3 px-3">Nama Skema Kompetensi</th>
-                  <th className="py-3 px-3">Kategori</th>
-                  <th className="py-3 px-3 w-36">Level</th>
-                  <th className="py-3 px-3">Kelompok Kerja</th>
-                  <th className="py-3 px-3 text-right">Unit</th>
-                  <th className="py-3 px-3 text-right">Biaya</th>
-                  <th className="py-3 px-3 text-center w-44">Aksi</th>
+                  <th className="py-3 px-3">Nama Skema</th>
+                  <th className="py-3 px-3">Nomor Registrasi</th>
+                  <th className="py-3 px-3 text-center">Versi</th>
+                  <th className="py-3 px-3 text-right">Unit Kompetensi</th>
+                  <th className="py-3 px-3 text-right">Asesor</th>
+                  <th className="py-3 px-3 text-right">Asesi</th>
+                  <th className="py-3 px-3 text-center">Status Skema</th>
+                  <th className="py-3 px-3 text-center w-52">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs text-slate-800">
-                {filteredSkemaDirectory.map((skema, idx) => {
-                  const lv = skema.level ?? 4;
-                  const pokjas = skema.kelompokKerjaList || [];
-                  const units = skema.unitKompetensiList || [];
-                  const elemCount = units.reduce(
-                    (acc, u) => acc + (u.elemenList || []).length,
-                    0
-                  );
-                  const kukCount = units.reduce(
-                    (acc, u) =>
-                      acc +
-                      (u.elemenList || []).reduce(
-                        (eAcc, el) => eAcc + (el.kukList || []).length,
-                        0
-                      ),
-                    0
-                  );
+                {paginatedSkemaDirectory.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="py-10 text-center text-slate-500">
+                      Tidak ada skema sertifikasi yang sesuai dengan pencarian atau filter.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedSkemaDirectory.map((skema, idx) => {
+                    const units = skema.unitKompetensiList || [];
+                    const elemCount = units.reduce(
+                      (acc, u) => acc + (u.elemenList || []).length,
+                      0
+                    );
+                    const kukCount = units.reduce(
+                      (acc, u) =>
+                        acc +
+                        (u.elemenList || []).reduce(
+                          (eAcc, el) => eAcc + (el.kukList || []).length,
+                          0
+                        ),
+                      0
+                    );
+                    const asesorCount = asesorCountBySkema[skema.id] || 0;
+                    const asesiCount = asesiCountBySkema[skema.id] || 0;
+                    const rowNo = (safeSkemaPage - 1) * skemaItemsPerPage + idx + 1;
 
-                  return (
-                    <tr key={skema.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-2.5 px-3 text-center text-slate-500 tabular-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-semibold text-blue-700 whitespace-nowrap">
-                        {skema.kodeSkema}
-                      </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-900">
-                        {skema.namaSkema}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600">{skema.kategori}</td>
-                      <td className="py-2.5 px-3">
-                        <select
-                          value={lv}
-                          onChange={(e) =>
-                            handleQuickChangeSkemaLevel(skema.id, Number(e.target.value))
-                          }
-                          className={`px-2 py-1 text-xs font-semibold rounded-md border tabular-nums focus:outline-none focus:border-blue-600 ${
-                            lv > 4
-                              ? 'bg-violet-50 border-violet-200 text-violet-800'
-                              : 'bg-slate-50 border-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {LEVEL_OPTIONS.map((num) => (
-                            <option key={num} value={num}>
-                              Level {num} {num > 4 ? '(> 4 · Pokja)' : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        {lv > 4 ? (
-                          <div className="space-y-0.5">
-                            <span className="font-semibold text-violet-700 tabular-nums">
-                              {pokjas.length} Kelompok Kerja
-                            </span>
-                            <p className="text-[11px] text-slate-500 truncate max-w-[210px]">
-                              {pokjas.length > 0
-                                ? pokjas.map((p) => p.kodePokja).join(', ')
-                                : 'Belum ditentukan (atur manual)'}
-                            </p>
-                          </div>
-                        ) : (
-                          <span className="text-slate-500">
-                            Opsional (Level ≤ 4)
+                    return (
+                      <tr key={skema.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-2.5 px-3 text-center text-slate-500 tabular-nums">
+                          {rowNo}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                          {skema.kodeSkema ? (
+                            <span className="font-semibold text-blue-700">{skema.kodeSkema}</span>
+                          ) : (
+                            <span className="text-slate-400 italic">Belum ditetapkan</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <p className="font-semibold text-slate-900">{skema.namaSkema}</p>
+                          <p className="text-[11px] text-slate-500 line-clamp-1">
+                            {skema.kategori}
+                            {skema.jenjangKualifikasi ? ` · ${skema.jenjangKualifikasi}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
+                          {skema.nomorRegistrasi || (
+                            <span className="text-slate-400 italic">-</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums">
+                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                            v{skema.versi || '1.0'}
                           </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums font-medium">
-                        {units.length}
-                      </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
-                        Rp {Number(skema.biaya || 0).toLocaleString('id-ID')}
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            onClick={() => drillIntoHierarchy(skema.id)}
-                            className="px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap"
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-semibold">
+                          {units.length}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-indigo-700">
+                          {asesorCount}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-blue-700">
+                          {asesiCount}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                              skema.status === 'Aktif'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
                           >
-                            Struktur Unit
-                          </button>
-                          <button
-                            onClick={() => openEditSkemaModal(skema)}
-                            className="p-1 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded"
-                            title="Edit Skema"
-                          >
-                            <Edit className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() =>
-                              setDeleteTarget({
-                                kind: 'skema',
-                                skemaId: skema.id,
-                                label: skema.namaSkema,
-                                detail: `${units.length} Unit Kompetensi, ${elemCount} Elemen, dan ${kukCount} KUK di dalamnya juga akan terhapus.`
-                              })
-                            }
-                            className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded"
-                            title="Hapus Skema"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                            {skema.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              onClick={() => setDetailSkema(skema)}
+                              className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded"
+                              title="Detail Skema"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => drillIntoHierarchy(skema.id)}
+                              className="px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap"
+                            >
+                              Unit
+                            </button>
+                            <button
+                              onClick={() => openEditSkemaModal(skema)}
+                              className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded"
+                              title="Edit Skema"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() =>
+                                setDeleteTarget({
+                                  kind: 'skema',
+                                  skemaId: skema.id,
+                                  label: skema.namaSkema,
+                                  detail: `${units.length} Unit Kompetensi, ${elemCount} Elemen, dan ${kukCount} KUK di dalamnya juga akan terhapus.`
+                                })
+                              }
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded"
+                              title="Hapus Skema"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
+
+          {skemaTotalPages > 1 && (
+            <div className="flex items-center justify-between pt-2 text-xs text-slate-500">
+              <span>
+                Halaman <strong>{safeSkemaPage}</strong> dari <strong>{skemaTotalPages}</strong>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeSkemaPage <= 1}
+                  onClick={() => setSkemaPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-lg font-semibold flex items-center gap-1 text-slate-700"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={safeSkemaPage >= skemaTotalPages}
+                  onClick={() => setSkemaPage((p) => Math.min(skemaTotalPages, p + 1))}
+                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-lg font-semibold flex items-center gap-1 text-slate-700"
+                >
+                  Next <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -3226,15 +3451,197 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
         </div>
       )}
 
+      {/* MODAL DETAIL SKEMA SERTIFIKASI */}
+      {detailSkema && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-2xl w-full p-6 border border-slate-200 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3 gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono font-semibold text-blue-700">
+                    {detailSkema.kodeSkema || 'Kode Resmi Belum Ditetapkan'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                      detailSkema.status === 'Aktif'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {detailSkema.status}
+                  </span>
+                </div>
+                <h3 className="font-bold text-slate-900 text-base mt-1">
+                  {detailSkema.namaSkema}
+                </h3>
+              </div>
+              <button
+                onClick={() => setDetailSkema(null)}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+              <div>
+                <span className="text-slate-500 block">Nomor Registrasi</span>
+                <strong className="font-mono text-slate-900">
+                  {detailSkema.nomorRegistrasi || '-'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Versi Skema</span>
+                <strong className="text-slate-900">v{detailSkema.versi || '1.0'}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Jenjang Kualifikasi</span>
+                <strong className="text-slate-900">
+                  {detailSkema.jenjangKualifikasi || `Level ${detailSkema.level ?? 4}`}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Tanggal Berlaku</span>
+                <strong className="text-slate-900">{detailSkema.tanggalBerlaku || '-'}</strong>
+              </div>
+            </div>
+
+            {detailSkema.deskripsi && (
+              <div className="text-xs space-y-1">
+                <p className="font-bold text-slate-700">Deskripsi Skema</p>
+                <p className="text-slate-600 leading-relaxed">{detailSkema.deskripsi}</p>
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-lg border border-slate-200">
+                <span className="text-slate-500 block">Unit Kompetensi</span>
+                <strong className="text-lg text-slate-900">
+                  {(detailSkema.unitKompetensiList || []).length}
+                </strong>
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200">
+                <span className="text-slate-500 block">Asesor Terpetakan</span>
+                <strong className="text-lg text-indigo-700">
+                  {asesorCountBySkema[detailSkema.id] || 0}
+                </strong>
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200">
+                <span className="text-slate-500 block">Asesi Terdaftar</span>
+                <strong className="text-lg text-blue-700">
+                  {asesiCountBySkema[detailSkema.id] || 0}
+                </strong>
+              </div>
+            </div>
+
+            <div className="text-xs space-y-1.5">
+              <p className="font-bold text-slate-700">Dokumen Skema PDF</p>
+              {detailSkema.dokumenSkemaPdf ? (
+                <div className="flex items-center justify-between p-3 rounded-lg bg-blue-50 border border-blue-200">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span className="font-medium text-blue-900 truncate">
+                      {detailSkema.dokumenSkemaNama || 'Dokumen Skema PDF'}
+                    </span>
+                  </div>
+                  <a
+                    href={detailSkema.dokumenSkemaPdf}
+                    download={detailSkema.dokumenSkemaNama || 'dokumen-skema.pdf'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-md shrink-0"
+                  >
+                    Buka / Unduh PDF
+                  </a>
+                </div>
+              ) : (
+                <p className="text-slate-500 italic">
+                  Belum ada file PDF terlampir ({skemaDokumenList.filter((d) => d.skemaId === detailSkema.id).length} arsip di Dokumen Skema).
+                </p>
+              )}
+            </div>
+
+            {tukList.length > 0 && (
+              <div className="text-xs space-y-1.5">
+                <p className="font-bold text-slate-700">TUK Terkait</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {tukList
+                    .filter((t) => (t.skemaIds || []).includes(detailSkema.id))
+                    .map((t) => (
+                      <span
+                        key={t.id}
+                        className="px-2.5 py-1 rounded-md bg-slate-100 text-slate-800 border border-slate-200 font-medium"
+                      >
+                        {t.kodeTUK} — {t.namaTUK}
+                      </span>
+                    ))}
+                  {tukList.filter((t) => (t.skemaIds || []).includes(detailSkema.id)).length ===
+                    0 && <span className="text-slate-400 italic">Belum ada TUK dipetakan ke skema ini.</span>}
+                </div>
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {onNavigateToDokumen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = detailSkema.id;
+                      setDetailSkema(null);
+                      onNavigateToDokumen(id);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg"
+                  >
+                    Kelola Dokumen Skema
+                  </button>
+                )}
+                {onNavigateToPemetaanAsesor && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = detailSkema.id;
+                      setDetailSkema(null);
+                      onNavigateToPemetaanAsesor(id);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg"
+                  >
+                    Kelola Pemetaan Asesor
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailSkema;
+                    setDetailSkema(null);
+                    openEditSkemaModal(target);
+                  }}
+                  className="px-4 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg"
+                >
+                  Edit Skema
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailSkema(null)}
+                  className="px-4 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL 1: SKEMA SERTIFIKASI */}
       {skemaModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-lg w-full p-6 border border-slate-200 shadow-xl space-y-4">
+          <div className="bg-white rounded-xl max-w-2xl w-full p-6 border border-slate-200 shadow-xl space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-900 text-base">
-                {editingSkemaId
-                  ? 'Edit Skema Sertifikasi'
-                  : 'Tambah Skema Sertifikasi Baru'}
+                {editingSkemaId ? 'Edit Skema Sertifikasi' : 'Tambah Skema Sertifikasi'}
               </h3>
               <button
                 onClick={() => setSkemaModalOpen(false)}
@@ -3248,17 +3655,134 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Kode Skema
+                    Kode Skema (Opsional)
                   </label>
                   <input
                     type="text"
-                    required
                     value={skemaForm.kodeSkema}
                     onChange={(e) =>
                       setSkemaForm({ ...skemaForm, kodeSkema: e.target.value })
                     }
-                    placeholder="SKM-INFT-04"
+                    placeholder="Kosongkan jika belum ada"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Nomor Registrasi (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={skemaForm.nomorRegistrasi}
+                    onChange={(e) =>
+                      setSkemaForm({ ...skemaForm, nomorRegistrasi: e.target.value })
+                    }
+                    placeholder="Isi sesuai lisensi BNSP"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Status Skema
+                  </label>
+                  <select
+                    value={skemaForm.status}
+                    onChange={(e) =>
+                      setSkemaForm({
+                        ...skemaForm,
+                        status: e.target.value as 'Aktif' | 'Nonaktif'
+                      })
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                  >
+                    <option value="Aktif">Aktif</option>
+                    <option value="Nonaktif">Nonaktif</option>
+                  </select>
+                </div>
+              </div>
+
+              {skemaForm.status === 'Nonaktif' && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Menonaktifkan skema tidak menghapus data pendaftaran asesi, dokumen APL, maupun jadwal ujian yang sudah tercatat sebelumnya. Skema nonaktif hanya disembunyikan dari pendaftaran baru.
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nama Skema Sertifikasi *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={skemaForm.namaSkema}
+                  onChange={(e) =>
+                    setSkemaForm({ ...skemaForm, namaSkema: e.target.value })
+                  }
+                  placeholder="Contoh: Asisten Pengembang Web"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Versi Skema
+                  </label>
+                  <input
+                    type="text"
+                    value={skemaForm.versi}
+                    onChange={(e) =>
+                      setSkemaForm({ ...skemaForm, versi: e.target.value })
+                    }
+                    placeholder="1.0"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Jenjang Kualifikasi
+                  </label>
+                  <input
+                    type="text"
+                    value={skemaForm.jenjangKualifikasi}
+                    onChange={(e) =>
+                      setSkemaForm({ ...skemaForm, jenjangKualifikasi: e.target.value })
+                    }
+                    placeholder="Misal: Kualifikasi 4 / Okupasi"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Tanggal Berlaku
+                  </label>
+                  <input
+                    type="date"
+                    value={skemaForm.tanggalBerlaku}
+                    onChange={(e) =>
+                      setSkemaForm({ ...skemaForm, tanggalBerlaku: e.target.value })
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Kategori Bidang
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={skemaForm.kategori}
+                    onChange={(e) =>
+                      setSkemaForm({ ...skemaForm, kategori: e.target.value })
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
                   />
                 </div>
                 <div>
@@ -3281,63 +3805,6 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Status Skema
-                  </label>
-                  <select
-                    value={skemaForm.status}
-                    onChange={(e) =>
-                      setSkemaForm({
-                        ...skemaForm,
-                        status: e.target.value as 'Aktif' | 'Nonaktif'
-                      })
-                    }
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
-                  >
-                    <option value="Aktif">Aktif</option>
-                    <option value="Nonaktif">Nonaktif</option>
-                  </select>
-                </div>
-              </div>
-
-              {skemaForm.level > 4 && (
-                <div className="p-2.5 rounded-lg bg-violet-50 border border-violet-200 text-[11px] text-violet-900">
-                  Level {skemaForm.level} (&gt; 4) mengaktifkan pembagian Unit Kompetensi berdasarkan Kelompok Kerja secara manual pada skema ini.
-                </div>
-              )}
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Nama Skema Sertifikasi
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={skemaForm.namaSkema}
-                  onChange={(e) =>
-                    setSkemaForm({ ...skemaForm, namaSkema: e.target.value })
-                  }
-                  placeholder="Contoh: Pengembang Perangkat Lunak (Software Developer)"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Kategori Bidang
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={skemaForm.kategori}
-                    onChange={(e) =>
-                      setSkemaForm({ ...skemaForm, kategori: e.target.value })
-                    }
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600 focus:bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
                     Biaya Asesmen (Rp)
                   </label>
                   <input
@@ -3356,6 +3823,12 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
                 </div>
               </div>
 
+              {skemaForm.level > 4 && (
+                <div className="p-2.5 rounded-lg bg-violet-50 border border-violet-200 text-[11px] text-violet-900">
+                  Level {skemaForm.level} (&gt; 4) mengaktifkan pembagian Unit Kompetensi berdasarkan Kelompok Kerja secara manual pada skema ini.
+                </div>
+              )}
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Deskripsi Skema
@@ -3370,9 +3843,58 @@ export const SkemaKompetensiMasterView: React.FC<SkemaKompetensiMasterViewProps>
                 />
               </div>
 
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                <label className="block font-semibold text-slate-700">
+                  Dokumen Skema PDF (Unggah File .pdf atau Tautan HTTPS)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <label className="px-3 py-2 bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                    <Upload className="w-3.5 h-3.5" /> Pilih File PDF
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      className="hidden"
+                      onChange={(e) => handleSkemaPdfUpload(e.target.files?.[0])}
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={
+                      skemaForm.dokumenSkemaPdf.startsWith('data:application/pdf')
+                        ? skemaForm.dokumenSkemaNama || 'File PDF terlampir'
+                        : skemaForm.dokumenSkemaPdf
+                    }
+                    onChange={(e) =>
+                      setSkemaForm({
+                        ...skemaForm,
+                        dokumenSkemaPdf: e.target.value,
+                        dokumenSkemaNama: e.target.value
+                      })
+                    }
+                    placeholder="https://... (atau unggah file .pdf maks 480 KB)"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                  {skemaForm.dokumenSkemaPdf && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSkemaForm({
+                          ...skemaForm,
+                          dokumenSkemaPdf: '',
+                          dokumenSkemaNama: ''
+                        })
+                      }
+                      className="px-2.5 py-2 text-rose-600 hover:bg-rose-50 rounded-lg border border-rose-200 font-semibold shrink-0"
+                    >
+                      Hapus
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Persyaratan Pendaftaran (1 baris per poin)
+                  Persyaratan Pendaftaran (1 baris per poin, opsional)
                 </label>
                 <textarea
                   rows={2}

@@ -266,7 +266,7 @@ export const FRMAPA01Form: React.FC<FRMAPA01FormProps> = ({
       isOpen: true,
       type: 'success',
       title: 'Rencana Asesmen FR.MAPA.01 Tersimpan!',
-      message: `Dokumen perencanaan aktivitas dan proses asesmen untuk ${updated.asesiName} telah disimpan ke Firestore. Tombol Cetak FR.MAPA.01 kini aktif untuk mengunduh PDF.`
+      message: `Dokumen perencanaan aktivitas dan proses asesmen untuk ${updated.asesiName} telah disimpan ke Google Sheets. Tombol Cetak FR.MAPA.01 kini aktif untuk mengunduh PDF.`
     });
   };
 

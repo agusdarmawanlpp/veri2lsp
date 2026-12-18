@@ -20,9 +20,23 @@ import {
   Award,
   Coffee,
   Edit,
-  FileCheck2
+  FileCheck2,
+  ShieldCheck,
+  AlertTriangle,
+  Layers,
+  Loader2,
+  CheckSquare
 } from 'lucide-react';
-import { Asesi, Asesor, JadwalUji, TUK } from '../../types';
+import {
+  Asesi,
+  Asesor,
+  AsesorSkemaRelation,
+  JadwalAsesiRecord,
+  JadwalSesiRecord,
+  JadwalUji,
+  SkemaSertifikasi,
+  TUK
+} from '../../types';
 import {
   parseAsesiExcelFile,
   downloadAsesiTemplateXls,
@@ -31,6 +45,13 @@ import {
   computeDailySessionSlots,
   findAsesorByName
 } from '../../utils/excelAsesiJadwal';
+import {
+  filterAsesiBySkema,
+  getEligibleAsesorsForSkema,
+  ScheduleSimulationResult,
+  simulateAndValidateScheduleGeneration,
+  validateManualScheduleInput
+} from '../../utils/scheduleGenerator';
 import { SweetAlert } from '../common/SweetAlert';
 
 interface JadwalOtomatisViewProps {
@@ -40,6 +61,16 @@ interface JadwalOtomatisViewProps {
   setJadwalList: React.Dispatch<React.SetStateAction<JadwalUji[]>>;
   tukList: TUK[];
   asesorList?: Asesor[];
+  skemaList?: SkemaSertifikasi[];
+  asesorSkemaList?: AsesorSkemaRelation[];
+  jadwalSesiList?: JadwalSesiRecord[];
+  jadwalAsesiList?: JadwalAsesiRecord[];
+  onSaveGeneratedScheduleBatch?: (params: {
+    jadwals: JadwalUji[];
+    sesiList: JadwalSesiRecord[];
+    pesertaList: JadwalAsesiRecord[];
+    replacePreviousAuto: boolean;
+  }) => Promise<void>;
   onNavigateToAsesi: () => void;
   onCreateSuratTugas?: (jadwal: JadwalUji) => void;
 }
@@ -51,10 +82,29 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
   setJadwalList,
   tukList,
   asesorList = [],
+  skemaList = [],
+  asesorSkemaList = [],
+  jadwalSesiList = [],
+  jadwalAsesiList = [],
+  onSaveGeneratedScheduleBatch,
   onNavigateToAsesi,
   onCreateSuratTugas
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Selected Skema & Eligible Asesors
+  const activeSkemas = useMemo(
+    () => (skemaList.some((s) => s.status === 'Aktif') ? skemaList.filter((s) => s.status === 'Aktif') : skemaList),
+    [skemaList]
+  );
+  const [selectedSkemaId, setSelectedSkemaId] = useState<string>(() => activeSkemas[0]?.id || '');
+  const resolvedSkema = useMemo(
+    () =>
+      skemaList.find((s) => s.id === selectedSkemaId) ||
+      activeSkemas[0] ||
+      null,
+    [skemaList, activeSkemas, selectedSkemaId]
+  );
 
   // Auto-scheduler config (Admin-configurable)
   const [tanggalMulai, setTanggalMulai] = useState(
@@ -71,9 +121,19 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
 
   const [selectedTuk, setSelectedTuk] = useState('AUTO');
   const [onlyVerified, setOnlyVerified] = useState(true);
-  const [groupByLsp, setGroupByLsp] = useState(true);
+  const [skipAlreadyScheduledAsesi, setSkipAlreadyScheduledAsesi] = useState(true);
   const [replacePreviousAuto, setReplacePreviousAuto] = useState(true);
-  const [namaPrefix, setNamaPrefix] = useState('Uji Kompetensi Otomatis');
+  const [namaPrefix, setNamaPrefix] = useState('Uji Kompetensi');
+
+  // Selected Assessors for selected Skema
+  const [selectedAsesorIds, setSelectedAsesorIds] = useState<string[]>([]);
+  const [asesorSelectionTouchedForSkema, setAsesorSelectionTouchedForSkema] = useState<string>('');
+
+  // Simulation Preview Modal State
+  const [simulationModalOpen, setSimulationModalOpen] = useState(false);
+  const [simulationResult, setSimulationResult] = useState<ScheduleSimulationResult | null>(null);
+  const [expandedSimSesiId, setExpandedSimSesiId] = useState<string | null>(null);
+  const [savingBatch, setSavingBatch] = useState(false);
 
   // Expanded schedule row to view assigned Asesi
   const [expandedJadwalId, setExpandedJadwalId] = useState<string | null>(null);
@@ -82,19 +142,34 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
   const [editingJadwalId, setEditingJadwalId] = useState<string | null>(null);
-  const defaultAsesor = asesorList[0];
-  const buildDefaultManualForm = () => ({
-    kodeJadwal: '',
-    namaKegiatan: '',
-    namaSkema: defaultAsesor?.kompetensiTeknisSkema || '',
-    tuk: tukList[0]?.namaTUK || 'TUK Mandiri Kampus A UNINDRA',
-    tanggalUji: new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10),
-    waktuMulai: '08:00',
-    waktuSelesai: '12:00',
-    kuota: 25,
-    asesorName: defaultAsesor?.nama || 'Dr. Ir. Hendra Saputra, M.T.',
-    status: 'Buka' as JadwalUji['status']
-  });
+  const [manualValidationErrors, setManualValidationErrors] = useState<string[]>([]);
+  const buildDefaultManualForm = () => {
+    const firstSkema = activeSkemas[0] || skemaList[0] || null;
+    const { eligible } = getEligibleAsesorsForSkema({
+      skema: firstSkema,
+      asesorList,
+      asesorSkemaList,
+      skemaList,
+      referenceDate: new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10)
+    });
+    const firstAsesor = eligible[0]?.asesor || asesorList[0];
+    return {
+      kodeJadwal: '',
+      namaKegiatan: '',
+      skemaId: firstSkema?.id || '',
+      namaSkema: firstSkema?.namaSkema || firstAsesor?.kompetensiTeknisSkema || '',
+      tukId: tukList[0]?.id || '',
+      tuk: tukList[0]?.namaTUK || 'TUK Mandiri Kampus A UNINDRA',
+      ruang: tukList[0]?.ruangList?.[0] || '',
+      tanggalUji: new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10),
+      waktuMulai: '08:00',
+      waktuSelesai: '12:00',
+      kuota: 25,
+      asesorId: firstAsesor?.id || '',
+      asesorName: firstAsesor?.nama || '',
+      status: 'Buka' as JadwalUji['status']
+    };
+  };
   const [manualForm, setManualForm] = useState(buildDefaultManualForm);
   const [initialManualForm, setInitialManualForm] = useState(buildDefaultManualForm);
 
@@ -114,7 +189,58 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
     [asesiList]
   );
 
-  const verifiedCount = verifiedAsesi.length;
+  const skemaAsesiBreakdown = useMemo(
+    () => filterAsesiBySkema(asesiList, resolvedSkema),
+    [asesiList, resolvedSkema]
+  );
+
+  const skemaAsesorEligibility = useMemo(
+    () =>
+      getEligibleAsesorsForSkema({
+        skema: resolvedSkema,
+        asesorList,
+        asesorSkemaList,
+        skemaList,
+        referenceDate: tanggalMulai
+      }),
+    [resolvedSkema, asesorList, asesorSkemaList, skemaList, tanggalMulai]
+  );
+
+  // Synchronize default selected assessors whenever chosen scheme changes
+  const effectiveSelectedAsesorIds = useMemo(() => {
+    const eligibleSet = new Set(skemaAsesorEligibility.eligible.map((e) => e.asesor.id));
+    if (resolvedSkema && asesorSelectionTouchedForSkema !== resolvedSkema.id) {
+      return skemaAsesorEligibility.eligible.map((e) => e.asesor.id);
+    }
+    return selectedAsesorIds.filter((id) => eligibleSet.has(id));
+  }, [
+    resolvedSkema,
+    asesorSelectionTouchedForSkema,
+    selectedAsesorIds,
+    skemaAsesorEligibility.eligible
+  ]);
+
+  const toggleAsesorSelection = (asesorId: string) => {
+    if (!resolvedSkema) return;
+    const base = effectiveSelectedAsesorIds;
+    const next = base.includes(asesorId)
+      ? base.filter((id) => id !== asesorId)
+      : [...base, asesorId];
+    setAsesorSelectionTouchedForSkema(resolvedSkema.id);
+    setSelectedAsesorIds(next);
+  };
+
+  const handleSelectAllEligibleAsesors = () => {
+    if (!resolvedSkema) return;
+    setAsesorSelectionTouchedForSkema(resolvedSkema.id);
+    setSelectedAsesorIds(skemaAsesorEligibility.eligible.map((e) => e.asesor.id));
+  };
+
+  const handleClearAsesorSelection = () => {
+    if (!resolvedSkema) return;
+    setAsesorSelectionTouchedForSkema(resolvedSkema.id);
+    setSelectedAsesorIds([]);
+  };
 
   const slotPreview = useMemo(
     () =>
@@ -138,66 +264,13 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
     ]
   );
 
-  // Summarize Asesor Penguji & their owned certification schemes alongside eligible Asesi counts
-  const asesorSummaryList = useMemo(() => {
-    const sourceAsesi = onlyVerified ? verifiedAsesi : asesiList;
-    const countByAsesor = new Map<string, number>();
-
-    sourceAsesi.forEach((a) => {
-      const name = (a.asesorPenguji || 'Tim Asesor LSP').trim();
-      countByAsesor.set(name, (countByAsesor.get(name) || 0) + 1);
-    });
-
-    const summaryMap = new Map<
-      string,
-      {
-        nama: string;
-        noReg?: string;
-        kodeSkema?: string;
-        skema?: string;
-        status?: string;
-        asesiCount: number;
-      }
-    >();
-
-    // Seed from assigned Asesi first so all active groups appear
-    countByAsesor.forEach((count, name) => {
-      const matched = findAsesorByName(name, asesorList);
-      const key = (matched?.nama || name).trim().toLowerCase();
-      const existing = summaryMap.get(key);
-      summaryMap.set(key, {
-        nama: matched?.nama || name,
-        noReg: matched?.noReg || matched?.nomerMet,
-        kodeSkema: matched?.kompetensiTeknisKodeSkema,
-        skema: matched?.kompetensiTeknisSkema || matched?.bidangKeahlian,
-        status: matched?.status,
-        asesiCount: (existing?.asesiCount || 0) + count
-      });
-    });
-
-    // Include any other registered Asesor from Master Asesor
-    asesorList.forEach((asr) => {
-      const key = asr.nama.trim().toLowerCase();
-      if (!summaryMap.has(key)) {
-        summaryMap.set(key, {
-          nama: asr.nama,
-          noReg: asr.noReg || asr.nomerMet,
-          kodeSkema: asr.kompetensiTeknisKodeSkema,
-          skema: asr.kompetensiTeknisSkema || asr.bidangKeahlian,
-          status: asr.status,
-          asesiCount: 0
-        });
-      }
-    });
-
-    return Array.from(summaryMap.values()).sort((a, b) => b.asesiCount - a.asesiCount);
-  }, [asesiList, verifiedAsesi, onlyVerified, asesorList]);
-
   const resolveScheduleAsesorMeta = (j: JadwalUji) => {
-    const matched = findAsesorByName(j.asesorName, asesorList);
-    const kodeSkema = j.asesorKodeSkema || matched?.kompetensiTeknisKodeSkema;
+    const matched =
+      (j.asesorId && asesorList.find((a) => a.id === j.asesorId)) ||
+      findAsesorByName(j.asesorName, asesorList);
+    const kodeSkema = j.asesorKodeSkema || j.kodeSkema || matched?.kompetensiTeknisKodeSkema;
     const namaSkema =
-      j.asesorSkema || matched?.kompetensiTeknisSkema || matched?.bidangKeahlian;
+      j.asesorSkema || j.namaSkema || matched?.kompetensiTeknisSkema || matched?.bidangKeahlian;
     return {
       kodeSkema,
       namaSkema,
@@ -205,13 +278,13 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
     };
   };
 
-  const buildScheduleOptions = () => ({
+  const buildLegacyXlsScheduleOptions = () => ({
     tanggalMulai,
     kuotaPerSesi,
     tukList,
     selectedTukName: selectedTuk,
     onlyVerified,
-    groupByLsp,
+    groupByLsp: true,
     namaKegiatanPrefix: namaPrefix,
     jamOperasionalMulai,
     jamOperasionalSelesai,
@@ -223,27 +296,74 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
     asesorList
   });
 
-  const handleGenerateAuto = () => {
+  const handleSimulateAuto = async () => {
     setErrorMsg('');
-    const generated = generateAutoSchedulesFromAsesi(asesiList, buildScheduleOptions());
 
-    if (generated.length === 0) {
-      setErrorMsg(
-        'Tidak ada asesi yang memenuhi kriteria untuk dijadwalkan. Pastikan ada data asesi (atau nonaktifkan filter hanya terverifikasi).'
-      );
-      return;
-    }
-
-    setJadwalList((prev) => {
-      const base = replacePreviousAuto ? prev.filter((j) => !j.autoGenerated) : prev;
-      return [...generated, ...base];
+    const sim = simulateAndValidateScheduleGeneration({
+      skema: resolvedSkema,
+      asesiList,
+      selectedAsesorIds: effectiveSelectedAsesorIds,
+      asesorList,
+      asesorSkemaList,
+      tukList,
+      selectedTukId: selectedTuk,
+      existingJadwalList: jadwalList,
+      existingSesiList: jadwalSesiList,
+      existingJadwalAsesiList: jadwalAsesiList,
+      replacePreviousAuto,
+      skipAlreadyScheduledAsesi,
+      tanggalMulai,
+      jamOperasionalMulai,
+      jamOperasionalSelesai,
+      jumlahSesiPerHari,
+      durasiMenit,
+      gunakanIstirahat,
+      istirahatMulai,
+      istirahatSelesai,
+      kuotaPerSesi,
+      namaKegiatanPrefix: namaPrefix
     });
 
-    setExpandedJadwalId(generated[0]?.id || null);
-    setSuccessMessage(
-      `Berhasil membuat ${generated.length} jadwal ujian otomatis (${slotPreview.slots.length} sesi/hari, durasi ${durasiMenit} mnt, kapasitas ${kuotaPerSesi}/sesi) untuk ${generated.reduce((sum, j) => sum + j.terdaftar, 0)} asesi!`
-    );
-    setSuccessAlertOpen(true);
+    setSimulationResult(sim);
+    setExpandedSimSesiId(sim.generatedSesi[0]?.id || null);
+    setSimulationModalOpen(true);
+  };
+
+  const handleConfirmSaveSimulation = async () => {
+    if (!simulationResult || !simulationResult.canSave) return;
+
+    setSavingBatch(true);
+    setErrorMsg('');
+    try {
+      if (onSaveGeneratedScheduleBatch) {
+        await onSaveGeneratedScheduleBatch({
+          jadwals: simulationResult.generatedJadwals,
+          sesiList: simulationResult.generatedSesi,
+          pesertaList: simulationResult.generatedPeserta,
+          replacePreviousAuto
+        });
+      } else {
+        setJadwalList((prev) => {
+          const base = replacePreviousAuto ? prev.filter((j) => !j.autoGenerated) : prev;
+          return [...simulationResult.generatedJadwals, ...base];
+        });
+      }
+
+      setExpandedJadwalId(simulationResult.generatedJadwals[0]?.id || null);
+      setSimulationModalOpen(false);
+      setSuccessMessage(
+        `Berhasil menyimpan ${simulationResult.summary.totalSesiTerbentuk} sesi jadwal untuk ${simulationResult.summary.totalAsesiDijadwalkan} asesi terverifikasi pada skema ${simulationResult.skema?.namaSkema || ''} ke Google Sheets!`
+      );
+      setSuccessAlertOpen(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan hasil simulasi jadwal ke Google Sheets.'
+      );
+    } finally {
+      setSavingBatch(false);
+    }
   };
 
   const handleImportXlsAndSchedule = async (file: File) => {
@@ -256,7 +376,10 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
       ];
       setAsesiList(updatedAsesi);
 
-      const generated = generateAutoSchedulesFromAsesi(imported, buildScheduleOptions());
+      const generated = generateAutoSchedulesFromAsesi(
+        imported,
+        buildLegacyXlsScheduleOptions()
+      );
 
       if (generated.length > 0) {
         setJadwalList((prev) => {
@@ -293,26 +416,43 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
     const next = buildDefaultManualForm();
     setModalMode('add');
     setEditingJadwalId(null);
+    setManualValidationErrors([]);
     setManualForm(next);
     setInitialManualForm(next);
     setAddModalOpen(true);
   };
 
   const handleOpenEditJadwal = (j: JadwalUji) => {
+    const matchedSkema =
+      skemaList.find((s) => s.id === j.skemaId || s.namaSkema === j.namaSkema) ||
+      activeSkemas[0] ||
+      null;
+    const matchedAsesor =
+      (j.asesorId && asesorList.find((a) => a.id === j.asesorId)) ||
+      findAsesorByName(j.asesorName, asesorList);
+    const matchedTuk =
+      (j.tukId && tukList.find((t) => t.id === j.tukId)) ||
+      tukList.find((t) => t.namaTUK === j.tuk);
+
     const next = {
       kodeJadwal: j.kodeJadwal || '',
       namaKegiatan: j.namaKegiatan || '',
-      namaSkema: j.namaSkema || j.asesorSkema || '',
+      skemaId: j.skemaId || matchedSkema?.id || '',
+      namaSkema: j.namaSkema || matchedSkema?.namaSkema || j.asesorSkema || '',
+      tukId: j.tukId || matchedTuk?.id || '',
       tuk: j.tuk || tukList[0]?.namaTUK || 'TUK Mandiri Kampus A UNINDRA',
+      ruang: j.ruang || '',
       tanggalUji: j.tanggalUji || new Date().toISOString().slice(0, 10),
       waktuMulai: j.waktuMulai || '08:00',
       waktuSelesai: j.waktuSelesai || '12:00',
       kuota: Number(j.kuota) || 20,
-      asesorName: j.asesorName || defaultAsesor?.nama || '',
+      asesorId: j.asesorId || matchedAsesor?.id || '',
+      asesorName: j.asesorName || matchedAsesor?.nama || '',
       status: j.status || 'Buka'
     };
     setModalMode('edit');
     setEditingJadwalId(j.id);
+    setManualValidationErrors([]);
     setManualForm(next);
     setInitialManualForm(next);
     setAddModalOpen(true);
@@ -368,11 +508,75 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
     );
   };
 
+  const manualModalSkema = useMemo(
+    () =>
+      skemaList.find((s) => s.id === manualForm.skemaId) ||
+      skemaList.find((s) => s.namaSkema === manualForm.namaSkema) ||
+      null,
+    [skemaList, manualForm.skemaId, manualForm.namaSkema]
+  );
+
+  const manualModalEligibility = useMemo(
+    () =>
+      getEligibleAsesorsForSkema({
+        skema: manualModalSkema,
+        asesorList,
+        asesorSkemaList,
+        skemaList,
+        referenceDate: manualForm.tanggalUji
+      }),
+    [manualModalSkema, asesorList, asesorSkemaList, skemaList, manualForm.tanggalUji]
+  );
+
   const handleSaveManualJadwal = (e: React.FormEvent) => {
     e.preventDefault();
-    const matched = findAsesorByName(manualForm.asesorName, asesorList);
-    const asesorKodeSkema = matched?.kompetensiTeknisKodeSkema;
-    const asesorSkema = matched?.kompetensiTeknisSkema || matched?.bidangKeahlian;
+    setManualValidationErrors([]);
+
+    const matchedAsesor =
+      (manualForm.asesorId && asesorList.find((a) => a.id === manualForm.asesorId)) ||
+      findAsesorByName(manualForm.asesorName, asesorList) ||
+      null;
+    const matchedTuk =
+      (manualForm.tukId && tukList.find((t) => t.id === manualForm.tukId)) ||
+      tukList.find((t) => t.namaTUK === manualForm.tuk) ||
+      null;
+
+    const editingTarget =
+      modalMode === 'edit' && editingJadwalId
+        ? jadwalList.find((j) => j.id === editingJadwalId)
+        : undefined;
+
+    if (skemaList.length > 0) {
+      const check = validateManualScheduleInput({
+        editingJadwalId: editingJadwalId || undefined,
+        skema: manualModalSkema,
+        asesor: matchedAsesor,
+        tuk: matchedTuk,
+        tukName: manualForm.tuk,
+        ruang: manualForm.ruang || undefined,
+        tanggalUji: manualForm.tanggalUji,
+        waktuMulai: manualForm.waktuMulai,
+        waktuSelesai: manualForm.waktuSelesai,
+        kuota: Number(manualForm.kuota) || 20,
+        terdaftar: editingTarget?.terdaftar || 0,
+        asesorSkemaList,
+        asesorList,
+        skemaList,
+        existingJadwalList: jadwalList
+      });
+
+      if (!check.valid) {
+        setManualValidationErrors(check.errors);
+        return;
+      }
+    }
+
+    const asesorKodeSkema =
+      manualModalSkema?.kodeSkema || matchedAsesor?.kompetensiTeknisKodeSkema;
+    const asesorSkema =
+      manualModalSkema?.namaSkema ||
+      matchedAsesor?.kompetensiTeknisSkema ||
+      matchedAsesor?.bidangKeahlian;
 
     if (modalMode === 'edit' && editingJadwalId) {
       setJadwalList((prev) =>
@@ -382,13 +586,18 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
                 ...item,
                 kodeJadwal: manualForm.kodeJadwal || item.kodeJadwal,
                 namaKegiatan: manualForm.namaKegiatan,
-                namaSkema: manualForm.namaSkema || asesorSkema || item.namaSkema,
-                tuk: manualForm.tuk,
+                skemaId: manualModalSkema?.id || item.skemaId,
+                kodeSkema: manualModalSkema?.kodeSkema || item.kodeSkema,
+                namaSkema: manualModalSkema?.namaSkema || manualForm.namaSkema || item.namaSkema,
+                tukId: matchedTuk?.id || item.tukId,
+                tuk: matchedTuk?.namaTUK || manualForm.tuk,
+                ruang: manualForm.ruang.trim() || undefined,
                 tanggalUji: manualForm.tanggalUji,
                 waktuMulai: manualForm.waktuMulai,
                 waktuSelesai: manualForm.waktuSelesai,
                 kuota: Number(manualForm.kuota) || 20,
-                asesorName: manualForm.asesorName,
+                asesorId: matchedAsesor?.id || item.asesorId,
+                asesorName: matchedAsesor?.nama || manualForm.asesorName,
                 asesorKodeSkema,
                 asesorSkema,
                 status: manualForm.status
@@ -407,14 +616,19 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
       kodeJadwal:
         manualForm.kodeJadwal || `UK-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}`,
       namaKegiatan: manualForm.namaKegiatan,
-      namaSkema: manualForm.namaSkema || asesorSkema || 'LSP P1 UNINDRA',
-      tuk: manualForm.tuk,
+      skemaId: manualModalSkema?.id,
+      kodeSkema: manualModalSkema?.kodeSkema,
+      namaSkema: manualModalSkema?.namaSkema || manualForm.namaSkema || asesorSkema || 'LSP P1 UNINDRA',
+      tukId: matchedTuk?.id,
+      tuk: matchedTuk?.namaTUK || manualForm.tuk,
+      ruang: manualForm.ruang.trim() || undefined,
       tanggalUji: manualForm.tanggalUji,
       waktuMulai: manualForm.waktuMulai,
       waktuSelesai: manualForm.waktuSelesai,
       kuota: Number(manualForm.kuota) || 25,
       terdaftar: 0,
-      asesorName: manualForm.asesorName,
+      asesorId: matchedAsesor?.id,
+      asesorName: matchedAsesor?.nama || manualForm.asesorName,
       asesorKodeSkema,
       asesorSkema,
       status: manualForm.status,
@@ -426,7 +640,9 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
     setSuccessAlertOpen(true);
   };
 
-  const selectedManualAsesor = findAsesorByName(manualForm.asesorName, asesorList);
+  const selectedManualAsesor =
+    (manualForm.asesorId && asesorList.find((a) => a.id === manualForm.asesorId)) ||
+    findAsesorByName(manualForm.asesorName, asesorList);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -500,18 +716,176 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div className="space-y-1">
             <h3 className="text-base font-bold flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-amber-400" /> Generator Jadwal Otomatis dari Data Asesi
+              <Sparkles className="w-5 h-5 text-amber-400" /> Generator Jadwal Otomatis Terintegrasi Skema &amp; Asesor
             </h3>
             <p className="text-xs text-slate-300 tabular-nums">
-              Total Asesi tersedia: <strong>{asesiList.length}</strong> ({verifiedCount} berstatus Terverifikasi) · Slot aktif: <strong>{slotPreview.slots.length} sesi/hari</strong> · Kapasitas <strong>{kuotaPerSesi} peserta/sesi</strong>.
+              Total Asesi sistem: <strong>{asesiList.length}</strong> ({verifiedAsesi.length} terverifikasi) · Skema terpilih:{' '}
+              <strong>{resolvedSkema?.namaSkema || '-'}</strong> ({skemaAsesiBreakdown.verifiedInSkema.length} terverifikasi) · Slot:{' '}
+              <strong>{slotPreview.slots.length} sesi/hari</strong>.
             </p>
           </div>
           <button
-            onClick={handleGenerateAuto}
+            type="button"
+            onClick={() => void handleSimulateAuto()}
             className="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold rounded-xl text-xs shadow-lg transition-all flex items-center gap-2 shrink-0 whitespace-nowrap"
           >
-            <CalendarPlus className="w-4 h-4" /> Generate Jadwal Otomatis
+            <CalendarPlus className="w-4 h-4" /> Simulasi &amp; Preview Jadwal
           </button>
+        </div>
+
+        {/* Step 1: Pilih Skema Sertifikasi + Ringkasan Asesi Skema */}
+        <div className="bg-white/5 border border-white/10 rounded-xl p-4 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div className="flex-1">
+              <label className="block text-xs font-bold text-amber-300 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5" />
+                1. Pilih Skema Sertifikasi
+              </label>
+              <select
+                value={resolvedSkema?.id || ''}
+                onChange={(e) => {
+                  setSelectedSkemaId(e.target.value);
+                  setAsesorSelectionTouchedForSkema('');
+                }}
+                className="w-full px-3.5 py-2.5 bg-slate-800 border border-white/20 rounded-xl text-xs font-semibold text-white focus:outline-none focus:border-amber-400"
+              >
+                {skemaList.length === 0 ? (
+                  <option value="">Belum ada skema sertifikasi</option>
+                ) : (
+                  skemaList.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.kodeSkema} · {s.namaSkema} ({s.status})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5 text-center shrink-0 tabular-nums">
+              <div className="px-3.5 py-2 rounded-xl bg-slate-900/70 border border-white/10">
+                <p className="text-[10px] text-slate-400 uppercase font-semibold">Total di Skema</p>
+                <p className="text-base font-extrabold text-white">
+                  {skemaAsesiBreakdown.allInSkema.length}
+                </p>
+              </div>
+              <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/30">
+                <p className="text-[10px] text-emerald-200 uppercase font-semibold">Terverifikasi</p>
+                <p className="text-base font-extrabold text-emerald-300">
+                  {skemaAsesiBreakdown.verifiedInSkema.length}
+                </p>
+              </div>
+              <div className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/30">
+                <p className="text-[10px] text-amber-200 uppercase font-semibold">Dikecualikan</p>
+                <p className="text-base font-extrabold text-amber-300">
+                  {skemaAsesiBreakdown.unverifiedInSkema.length}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {skemaAsesiBreakdown.unverifiedInSkema.length > 0 && (
+            <p className="text-[11px] text-amber-200 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>
+                {skemaAsesiBreakdown.unverifiedInSkema.length} asesi berstatus Pending/Draft/Ditolak tidak akan dimasukkan ke perhitungan sesi atau jadwal.
+              </span>
+            </p>
+          )}
+        </div>
+
+        {/* Step 2: Pilih Asesor Kompeten Sesuai Skema (asesor_skema) */}
+        <div className="bg-white/5 border border-white/10 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Award className="w-3.5 h-3.5" />
+                2. Asesor Kompeten untuk Skema Ini ({skemaAsesorEligibility.eligible.length} Eligible)
+              </p>
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                Hanya menampilkan asesor berelasi pada koleksi <code className="text-amber-200">asesor_skema</code> yang berstatus <strong>Aktif</strong> dan sertifikat kompetensinya masih berlaku pada {tanggalMulai}.
+              </p>
+            </div>
+            {skemaAsesorEligibility.eligible.length > 0 && (
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={handleSelectAllEligibleAsesors}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold"
+                >
+                  Pilih Semua ({skemaAsesorEligibility.eligible.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearAsesorSelection}
+                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 font-semibold"
+                >
+                  Kosongkan
+                </button>
+              </div>
+            )}
+          </div>
+
+          {skemaAsesorEligibility.eligible.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+              {skemaAsesorEligibility.eligible.map((item) => {
+                const checked = effectiveSelectedAsesorIds.includes(item.asesor.id);
+                return (
+                  <label
+                    key={item.asesor.id}
+                    className={`cursor-pointer rounded-xl px-3.5 py-2.5 border flex items-start justify-between gap-3 transition-all ${
+                      checked
+                        ? 'bg-emerald-500/15 border-emerald-400/50 text-white'
+                        : 'bg-slate-900/60 border-white/10 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleAsesorSelection(item.asesor.id)}
+                        className="mt-1 rounded text-emerald-500"
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-bold text-white truncate">{item.asesor.nama}</p>
+                        <p className="text-[11px] text-slate-300 font-mono truncate">
+                          {item.asesor.noReg || item.asesor.nomerMet}
+                        </p>
+                        <p className="text-[10px] text-emerald-300">
+                          Berlaku s.d. {item.expiryDate || item.metExpiryDate || 'Terverifikasi'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 text-[10px] font-bold shrink-0">
+                      Aktif &amp; Kompeten
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="bg-rose-500/15 border border-rose-400/40 rounded-xl px-3.5 py-3 text-xs text-rose-100 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Tidak ada asesor aktif dengan sertifikat berlaku untuk skema ini.</p>
+                <p className="text-[11px] text-rose-200 mt-0.5">
+                  Tambahkan atau perpanjang masa berlaku relasi skema asesor pada menu <strong>Master Asesor</strong> terlebih dahulu.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {skemaAsesorEligibility.ineligible.length > 0 && (
+            <div className="bg-amber-500/10 border border-amber-400/25 rounded-xl px-3.5 py-2.5 space-y-1 text-[11px] text-amber-100">
+              <p className="font-bold text-amber-300">
+                Asesor Terhubung Namun Tidak Dapat Dipilih ({skemaAsesorEligibility.ineligible.length}):
+              </p>
+              {skemaAsesorEligibility.ineligible.map((bad) => (
+                <p key={bad.asesor.id} className="text-amber-100/90">
+                  • <strong>{bad.asesor.nama}</strong> — {bad.reason}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Row 1: Date, Operational Hours, Sessions/Day, Duration */}
@@ -630,10 +1004,10 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
               onChange={(e) => setSelectedTuk(e.target.value)}
               className="w-full px-3 py-2 bg-slate-800 border border-white/20 rounded-xl text-white focus:outline-none focus:border-amber-400"
             >
-              <option value="AUTO">Rotasi Otomatis ({tukList.length} TUK)</option>
+              <option value="AUTO">Semua TUK / Rotasi Otomatis ({tukList.length} TUK)</option>
               {tukList.map((t) => (
-                <option key={t.id} value={t.namaTUK}>
-                  {t.namaTUK}
+                <option key={t.id} value={t.id}>
+                  {t.namaTUK} (Kap. {t.kapasitas})
                 </option>
               ))}
             </select>
@@ -694,60 +1068,6 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
           )}
         </div>
 
-        {/* Asesor Penguji & Owned Certification Schemes Summary */}
-        {asesorSummaryList.length > 0 && (
-          <div className="bg-white/5 border border-white/10 rounded-xl p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                <Award className="w-3.5 h-3.5 text-emerald-400" />
-                Asesor Penguji &amp; Skema Kompetensi yang Dimiliki ({asesorSummaryList.length} Asesor)
-              </span>
-              <span className="text-slate-400">
-                Setiap jadwal otomatis ditautkan dengan skema sertifikasi milik Asesor Penguji
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-              {asesorSummaryList.map((item) => {
-                const estSessions =
-                  item.asesiCount > 0 ? Math.ceil(item.asesiCount / Math.max(1, kuotaPerSesi)) : 0;
-                return (
-                  <div
-                    key={item.nama}
-                    className="bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2.5 flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="font-semibold text-white truncate flex items-center gap-1.5">
-                        <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        <span className="truncate">{item.nama}</span>
-                      </p>
-                      <p className="text-[11px] text-slate-300 truncate">
-                        {item.kodeSkema ? (
-                          <span className="font-mono text-amber-300 mr-1.5">{item.kodeSkema}</span>
-                        ) : null}
-                        <span>{item.skema || 'Skema teknis belum diisi di Master Asesor'}</span>
-                      </p>
-                      {item.noReg && (
-                        <p className="text-[10px] text-slate-400 font-mono truncate">
-                          No. Reg: {item.noReg}
-                        </p>
-                      )}
-                    </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <p className="text-[11px] font-bold text-white">
-                        {item.asesiCount} Asesi
-                      </p>
-                      <p className="text-[10px] text-slate-400">
-                        {estSessions > 0 ? `${estSessions} sesi` : 'Cadangan'}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         <div className="flex flex-wrap items-center gap-6 text-xs text-slate-200 pt-1">
           <label className="flex items-center gap-2 cursor-pointer">
             <input
@@ -756,17 +1076,17 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
               onChange={(e) => setOnlyVerified(e.target.checked)}
               className="rounded text-amber-500"
             />
-            Hanya jadwalkan Asesi berstatus Terverifikasi
+            Hanya jadwalkan Asesi berstatus Terverifikasi (Wajib)
           </label>
 
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={groupByLsp}
-              onChange={(e) => setGroupByLsp(e.target.checked)}
+              checked={skipAlreadyScheduledAsesi}
+              onChange={(e) => setSkipAlreadyScheduledAsesi(e.target.checked)}
               className="rounded text-amber-500"
             />
-            Kelompokkan per Asesor Penguji &amp; LSP
+            Lewati Asesi yang sudah terjadwal di skema ini
           </label>
 
           <label className="flex items-center gap-2 cursor-pointer">
@@ -1059,6 +1379,251 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
         </div>
       </div>
 
+      {/* SIMULATION & VALIDATION PREVIEW MODAL */}
+      {simulationModalOpen && simulationResult && (
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-5xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-start justify-between gap-4 border-b border-gray-100 pb-3">
+              <div>
+                <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded border border-indigo-200">
+                  Simulasi Pembagian Sesi &amp; Validasi Konflik Otomatis
+                </span>
+                <h3 className="font-bold text-gray-900 text-base mt-1">
+                  Pratinjau Jadwal — {simulationResult.skema?.namaSkema || 'Skema Sertifikasi'}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  Periksa pembagian asesi terverifikasi, penugasan asesor, TUK, dan laporan konflik sebelum menyimpan ke Google Sheets.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSimulationModalOpen(false)}
+                className="text-gray-400 hover:text-gray-600 text-lg font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="overflow-y-auto space-y-4 pr-1 flex-1">
+              {/* Summary Metrics */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs tabular-nums">
+                <div className="p-3 rounded-xl bg-slate-50 border border-gray-200">
+                  <p className="text-[11px] text-gray-500 font-semibold">Total Asesi Skema</p>
+                  <p className="text-lg font-extrabold text-gray-900">
+                    {simulationResult.totalAsesiInSkema}
+                  </p>
+                  <p className="text-[10px] text-gray-500">
+                    {simulationResult.verifiedAsesiInSkema.length} Terverifikasi
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <p className="text-[11px] text-emerald-700 font-semibold">Asesi Dijadwalkan</p>
+                  <p className="text-lg font-extrabold text-emerald-900">
+                    {simulationResult.summary.totalAsesiDijadwalkan}
+                  </p>
+                  <p className="text-[10px] text-emerald-700">
+                    Belum terjadwal: {simulationResult.summary.totalAsesiBelumTerjadwal}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200">
+                  <p className="text-[11px] text-blue-700 font-semibold">Sesi Terbentuk</p>
+                  <p className="text-lg font-extrabold text-blue-900">
+                    {simulationResult.summary.totalSesiTerbentuk}
+                  </p>
+                  <p className="text-[10px] text-blue-700">
+                    {simulationResult.summary.totalHariDibutuhkan} Hari Uji
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200">
+                  <p className="text-[11px] text-indigo-700 font-semibold">Asesor Bertugas</p>
+                  <p className="text-lg font-extrabold text-indigo-900">
+                    {simulationResult.summary.totalAsesorBertugas}
+                  </p>
+                  <p className="text-[10px] text-indigo-700">
+                    Kap. {simulationResult.summary.kapasitasEfektifPerSesi}/sesi
+                  </p>
+                </div>
+                <div
+                  className={`p-3 rounded-xl border ${
+                    simulationResult.canSave
+                      ? 'bg-emerald-50 border-emerald-200'
+                      : 'bg-rose-50 border-rose-200'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold text-gray-600">Status Validasi</p>
+                  <p
+                    className={`text-sm font-extrabold mt-1 flex items-center gap-1 ${
+                      simulationResult.canSave
+                        ? 'text-emerald-700'
+                        : 'text-rose-700'
+                    }`}
+                  >
+                    {simulationResult.canSave ? (
+                      <>
+                        <ShieldCheck className="w-4 h-4 shrink-0" /> Valid &amp; Siap Simpan
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle className="w-4 h-4 shrink-0" /> Ada Konflik / Blocker
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Conflict & Validation List */}
+              {simulationResult.conflicts.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-gray-800 uppercase tracking-wider">
+                    Laporan Validasi &amp; Pengecualian ({simulationResult.conflicts.length})
+                  </h4>
+                  <div className="space-y-1.5">
+                    {simulationResult.conflicts.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                          item.severity === 'blocking'
+                            ? 'bg-rose-50 border-rose-200 text-rose-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        {item.severity === 'blocking' ? (
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        )}
+                        <div>
+                          <p className="font-bold">{item.title}</p>
+                          <p className="text-[11px] mt-0.5 opacity-90">{item.detail}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Simulated Session List */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold text-gray-800 uppercase tracking-wider">
+                  Simulasi Pembagian Sesi ({simulationResult.generatedSesi.length} Sesi)
+                </h4>
+                {simulationResult.generatedSesi.length > 0 ? (
+                  <div className="border border-gray-200 rounded-xl overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-gray-200 text-[11px] font-bold text-gray-700">
+                        <tr>
+                          <th className="py-2.5 px-3">Kode / Sesi</th>
+                          <th className="py-2.5 px-3">Tanggal &amp; Jam</th>
+                          <th className="py-2.5 px-3">TUK</th>
+                          <th className="py-2.5 px-3">Asesor Penguji</th>
+                          <th className="py-2.5 px-3 text-center">Peserta / Kuota</th>
+                          <th className="py-2.5 px-3 text-center">Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {simulationResult.generatedSesi.map((sesi) => {
+                          const isOpen = expandedSimSesiId === sesi.id;
+                          const peserta = simulationResult.generatedPeserta.filter(
+                            (p) => p.jadwalSesiId === sesi.id
+                          );
+                          return (
+                            <React.Fragment key={sesi.id}>
+                              <tr className="hover:bg-blue-50/40">
+                                <td className="py-2.5 px-3">
+                                  <span className="font-mono font-bold text-[11px] text-blue-700">
+                                    {sesi.kodeJadwal}
+                                  </span>
+                                  <div className="text-[10px] text-gray-500">Sesi ke-{sesi.sesiKe}</div>
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap tabular-nums">
+                                  <div className="font-bold text-gray-900">{sesi.tanggalUji}</div>
+                                  <div className="text-[11px] text-gray-500">
+                                    {sesi.waktuMulai} – {sesi.waktuSelesai} WIB
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 font-medium text-gray-800">{sesi.tukNama}</td>
+                                <td className="py-2.5 px-3 font-semibold text-gray-900">
+                                  {sesi.asesorName}
+                                </td>
+                                <td className="py-2.5 px-3 text-center font-bold tabular-nums">
+                                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    {sesi.terdaftar} / {sesi.kuota}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedSimSesiId(isOpen ? null : sesi.id)}
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-gray-700 font-semibold text-[11px]"
+                                  >
+                                    {isOpen ? 'Tutup' : `Lihat ${peserta.length}`}
+                                  </button>
+                                </td>
+                              </tr>
+                              {isOpen && (
+                                <tr className="bg-slate-50/80">
+                                  <td colSpan={6} className="p-3">
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {peserta.map((p, idx) => (
+                                        <span
+                                          key={p.id}
+                                          className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-[11px] font-medium text-gray-800"
+                                        >
+                                          {idx + 1}. <strong>{p.asesiName}</strong> ({p.asesiNpm || p.asesiNik || p.asesiId})
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-500 bg-slate-50 border border-gray-200 rounded-xl p-4 text-center">
+                    Belum ada sesi yang dapat dibentuk dari parameter saat ini.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-gray-100">
+              <p className="text-[11px] text-gray-500">
+                Data akan disimpan ke tabel <code>jadwal</code> &amp; <code>jadwal_asesor</code> Google Sheets dengan validasi konflik server Apps Script.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSimulationModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-xl"
+                >
+                  Tutup &amp; Ubah Parameter
+                </button>
+                <button
+                  type="button"
+                  disabled={savingBatch || !simulationResult.canSave}
+                  onClick={() => void handleConfirmSaveSimulation()}
+                  className="px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed rounded-xl shadow-md flex items-center gap-1.5"
+                >
+                  {savingBatch ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Menyimpan...
+                    </>
+                  ) : (
+                    <>
+                      <CheckSquare className="w-4 h-4" /> Simpan Jadwal ke Google Sheets
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MANUAL ADD / EDIT JADWAL MODAL */}
       {addModalOpen && (
         <div
@@ -1089,7 +1654,18 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveManualJadwal} className="space-y-3 text-xs">
+            {manualValidationErrors.length > 0 && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-800 px-3.5 py-2.5 rounded-xl text-xs space-y-1">
+                {manualValidationErrors.map((err, idx) => (
+                  <p key={idx} className="flex items-start gap-1.5 font-medium">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{err}</span>
+                  </p>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveManualJadwal} className="space-y-3 text-xs max-h-[75vh] overflow-y-auto pr-1">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-gray-700 mb-1">Kode Jadwal</label>
@@ -1161,27 +1737,86 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="block font-semibold text-gray-700 mb-1">Skema Sertifikasi Uji *</label>
+                {skemaList.length > 0 ? (
+                  <select
+                    required
+                    value={manualForm.skemaId}
+                    onChange={(e) => {
+                      const nextSkema = skemaList.find((s) => s.id === e.target.value) || null;
+                      const { eligible } = getEligibleAsesorsForSkema({
+                        skema: nextSkema,
+                        asesorList,
+                        asesorSkemaList,
+                        skemaList,
+                        referenceDate: manualForm.tanggalUji
+                      });
+                      const firstEligible = eligible[0]?.asesor;
+                      setManualForm({
+                        ...manualForm,
+                        skemaId: nextSkema?.id || '',
+                        namaSkema: nextSkema?.namaSkema || '',
+                        asesorId: firstEligible?.id || '',
+                        asesorName: firstEligible?.nama || ''
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
+                  >
+                    <option value="">-- Pilih Skema Sertifikasi --</option>
+                    {skemaList
+                      .filter(
+                        (s) =>
+                          s.status === 'Aktif' ||
+                          (modalMode === 'edit' && s.id === manualForm.skemaId)
+                      )
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.kodeSkema ? `${s.kodeSkema} · ` : ''}
+                          {s.namaSkema}
+                          {s.status === 'Nonaktif' ? ' (Nonaktif - Riwayat)' : ''}
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={manualForm.namaSkema}
+                    onChange={(e) => setManualForm({ ...manualForm, namaSkema: e.target.value })}
+                    placeholder="Nama skema sertifikasi"
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
+                  />
+                )}
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-gray-700 mb-1">Asesor Penguji *</label>
+                  <label className="block font-semibold text-gray-700 mb-1">
+                    Asesor Penguji Kompeten *
+                  </label>
                   {asesorList.length > 0 ? (
                     <select
                       required
-                      value={manualForm.asesorName}
+                      value={manualForm.asesorId}
                       onChange={(e) => {
-                        const chosenName = e.target.value;
-                        const matched = findAsesorByName(chosenName, asesorList);
+                        const matched = asesorList.find((a) => a.id === e.target.value);
                         setManualForm({
                           ...manualForm,
-                          asesorName: chosenName,
-                          namaSkema: matched?.kompetensiTeknisSkema || manualForm.namaSkema
+                          asesorId: matched?.id || '',
+                          asesorName: matched?.nama || ''
                         });
                       }}
                       className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
                     >
-                      {asesorList.map((a) => (
-                        <option key={a.id} value={a.nama}>
-                          {a.nama}
+                      <option value="">-- Pilih Asesor Sesuai Skema --</option>
+                      {manualModalEligibility.eligible.map((item) => (
+                        <option key={item.asesor.id} value={item.asesor.id}>
+                          {item.asesor.nama} (Valid s.d. {item.expiryDate || item.metExpiryDate || '-'})
+                        </option>
+                      ))}
+                      {manualModalEligibility.ineligible.map((bad) => (
+                        <option key={bad.asesor.id} value={bad.asesor.id} disabled>
+                          {bad.asesor.nama} — [{bad.reason}]
                         </option>
                       ))}
                     </select>
@@ -1213,37 +1848,60 @@ export const JadwalOtomatisView: React.FC<JadwalOtomatisViewProps> = ({
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 text-[11px] text-emerald-900 flex items-start gap-2">
                   <Award className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   <div>
-                    <p className="font-semibold">Skema Dimiliki Asesor:</p>
+                    <p className="font-semibold">Asesor Terpilih ({selectedManualAsesor.noReg}):</p>
                     <p>
-                      {selectedManualAsesor.kompetensiTeknisKodeSkema
-                        ? `${selectedManualAsesor.kompetensiTeknisKodeSkema} · `
-                        : ''}
-                      {selectedManualAsesor.kompetensiTeknisSkema ||
-                        selectedManualAsesor.bidangKeahlian}
+                      {manualModalSkema
+                        ? `${manualModalSkema.kodeSkema} · ${manualModalSkema.namaSkema}`
+                        : selectedManualAsesor.kompetensiTeknisSkema ||
+                          selectedManualAsesor.bidangKeahlian}
                     </p>
                   </div>
                 </div>
               )}
 
-              <div>
-                <label className="block font-semibold text-gray-700 mb-1">Skema Sertifikasi Uji</label>
-                <input
-                  type="text"
-                  value={manualForm.namaSkema}
-                  onChange={(e) => setManualForm({ ...manualForm, namaSkema: e.target.value })}
-                  placeholder="Nama skema sertifikasi"
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-gray-700 mb-1">TUK</label>
-                <input
-                  type="text"
-                  value={manualForm.tuk}
-                  onChange={(e) => setManualForm({ ...manualForm, tuk: e.target.value })}
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-gray-700 mb-1">Tempat Uji Kompetensi (TUK) *</label>
+                  {tukList.length > 0 ? (
+                    <select
+                      required
+                      value={manualForm.tukId || manualForm.tuk}
+                      onChange={(e) => {
+                        const t = tukList.find((item) => item.id === e.target.value);
+                        setManualForm({
+                          ...manualForm,
+                          tukId: t?.id || '',
+                          tuk: t?.namaTUK || e.target.value,
+                          ruang: t?.ruangList?.[0] || manualForm.ruang
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
+                    >
+                      {tukList.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.namaTUK} (Kapasitas {t.kapasitas})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={manualForm.tuk}
+                      onChange={(e) => setManualForm({ ...manualForm, tuk: e.target.value })}
+                      className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block font-semibold text-gray-700 mb-1">Ruangan / Lab (Opsional)</label>
+                  <input
+                    type="text"
+                    value={manualForm.ruang}
+                    onChange={(e) => setManualForm({ ...manualForm, ruang: e.target.value })}
+                    placeholder="Contoh: Lab Komputer A3"
+                    className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl"
+                  />
+                </div>
               </div>
 
               <div className="pt-3 border-t border-gray-100 flex items-center justify-between gap-2">

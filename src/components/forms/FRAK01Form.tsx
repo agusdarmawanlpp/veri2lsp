@@ -384,7 +384,7 @@ export const FRAK01Form: React.FC<FRAK01FormProps> = ({
       isOpen: true,
       type: 'success',
       title: 'FR.AK.01 Persetujuan Asesmen Tersimpan!',
-      message: `Dokumen Persetujuan Asesmen dan Kerahasiaan untuk ${updated.namaAsesi} (${updated.status}) telah disimpan ke database Firestore. Anda dapat mencetak atau mengunduh PDF FR.AK.01.`
+      message: `Dokumen Persetujuan Asesmen dan Kerahasiaan untuk ${updated.namaAsesi} (${updated.status}) telah disimpan ke database Google Sheets. Anda dapat mencetak atau mengunduh PDF FR.AK.01.`
     });
   };
 

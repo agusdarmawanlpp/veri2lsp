@@ -193,7 +193,7 @@ export const SertifikatView: React.FC<SertifikatViewProps> = ({
       isOpen: true,
       type: 'success',
       title: editingItem ? 'Sertifikat Diperbarui' : 'Sertifikat Diterbitkan',
-      message: `Data sertifikat ${updated.noSertifikat} atas nama ${updated.namaAsesi} telah tersimpan di Firestore.`
+      message: `Data sertifikat ${updated.noSertifikat} atas nama ${updated.namaAsesi} telah tersimpan di Google Sheets.`
     });
   };
 
@@ -204,7 +204,7 @@ export const SertifikatView: React.FC<SertifikatViewProps> = ({
       isOpen: true,
       type: 'info',
       title: 'Sertifikat Dihapus',
-      message: `Rekaman sertifikat ${item.noSertifikat} telah dihapus dari Firestore.`
+      message: `Rekaman sertifikat ${item.noSertifikat} telah dihapus dari Google Sheets.`
     });
   };
 
@@ -373,7 +373,7 @@ export const SertifikatView: React.FC<SertifikatViewProps> = ({
             <div>
               <h3 className="font-bold text-base text-gray-900">Daftar Sertifikat Terbit</h3>
               <p className="text-xs text-gray-500">
-                {sertifikatList.length} sertifikat tersimpan di Firestore
+                {sertifikatList.length} sertifikat tersimpan di Google Sheets
               </p>
             </div>
           </div>
@@ -381,7 +381,7 @@ export const SertifikatView: React.FC<SertifikatViewProps> = ({
           <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
             {sertifikatList.length === 0 ? (
               <p className="text-xs text-gray-400 text-center py-8">
-                Belum ada sertifikat diterbitkan di database Firestore.
+                Belum ada sertifikat diterbitkan di database Google Sheets.
               </p>
             ) : (
               sertifikatList.map((srt) => (
@@ -552,11 +552,14 @@ export const SertifikatView: React.FC<SertifikatViewProps> = ({
                   }}
                   className="w-full p-2 border border-gray-300 rounded-xl"
                 >
-                  {skemaList.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.namaSkema}
-                    </option>
-                  ))}
+                  {skemaList
+                    .filter((s) => s.status === 'Aktif' || s.id === formData.skemaId)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.namaSkema}
+                        {s.status === 'Nonaktif' ? ' (Nonaktif - Riwayat)' : ''}
+                      </option>
+                    ))}
                   {skemaList.length === 0 && (
                     <option value={formData.skemaId || 'SKM-001'}>{formData.namaSkema}</option>
                   )}
@@ -615,7 +618,7 @@ export const SertifikatView: React.FC<SertifikatViewProps> = ({
                   type="submit"
                   className="px-5 py-2 bg-[#0D6EFD] hover:bg-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5"
                 >
-                  <Save className="w-4 h-4" /> Simpan ke Firestore
+                  <Save className="w-4 h-4" /> Simpan Sertifikat
                 </button>
               </div>
             </form>

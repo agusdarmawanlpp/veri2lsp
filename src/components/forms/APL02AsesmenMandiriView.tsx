@@ -455,8 +455,8 @@ export const APL02AsesmenMandiriView: React.FC<APL02AsesmenMandiriViewProps> = (
           : 'FR.APL.02 Berhasil Dikirim ke Asesor!',
       message:
         nextStatus === 'Terverifikasi'
-          ? `Asesmen Mandiri APL-02 untuk ${activeApl01.namaLengkap} telah diverifikasi ke database Firestore. Tombol Cetak APL.02 kini aktif untuk mengunduh PDF.`
-          : `Formulir Asesmen Mandiri FR.APL.02 Anda (${completedCount} elemen) telah tersimpan di Firestore dan diteruskan ke Asesor ${activeApl01.asesorTujuanNama || ''}. Tombol Cetak APL.02 kini tersedia.`
+          ? `Asesmen Mandiri APL-02 untuk ${activeApl01.namaLengkap} telah diverifikasi ke database Google Sheets. Tombol Cetak APL.02 kini aktif untuk mengunduh PDF.`
+          : `Formulir Asesmen Mandiri FR.APL.02 Anda (${completedCount} elemen) telah tersimpan di Google Sheets dan diteruskan ke Asesor ${activeApl01.asesorTujuanNama || ''}. Tombol Cetak APL.02 kini tersedia.`
     });
   };
 

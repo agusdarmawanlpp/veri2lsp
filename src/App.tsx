@@ -8,7 +8,6 @@ import {
 import { Header } from './components/common/Header';
 import { LandingPage } from './components/landing/LandingPage';
 import { LoginPage } from './components/auth/LoginPage';
-import { ForceChangePasswordModal } from './components/auth/ForceChangePasswordModal';
 import { DashboardLayout } from './components/dashboard/DashboardLayout';
 import { DashboardOverview } from './components/dashboard/DashboardOverview';
 import { MasterDataTable } from './components/dashboard/MasterDataTable';
@@ -37,16 +36,11 @@ import {
 } from './components/dashboard/SkemaKompetensiMasterView';
 import { UserMasterView } from './components/dashboard/UserMasterView';
 import { JadwalOtomatisView } from './components/jadwal/JadwalOtomatisView';
-import {
-  SuratTugasAsesorView,
-  SuratTugasSubTab
-} from './components/suratTugas/SuratTugasAsesorView';
 import { RoleMenuSettingsView } from './components/settings/RoleMenuSettingsView';
 import {
   GoogleDriveSheetDbView,
   ConnectedDriveDb
 } from './components/database/GoogleDriveSheetDbView';
-import { ManualBookView } from './components/manual/ManualBookView';
 import { SweetAlert, AlertType } from './components/common/SweetAlert';
 import { auth } from './firebase';
 import {
@@ -72,11 +66,11 @@ import {
   MAPA01Data,
   MAPA02Data,
   MasterMUK,
+  PublicStatsConfig,
   Role,
   RoleMenuPermissions,
   SertifikatData,
   SkemaSertifikasi,
-  SuratTugasAsesor,
   TUK,
   User
 } from './types';
@@ -84,12 +78,12 @@ import {
   ALL_MENU_IDS,
   DEFAULT_ROLE_PERMISSIONS,
   DEMO_USERS_BY_ROLE,
-  getRoleIdFromRole,
   isMenuAllowed,
   ROLE_META
 } from './utils/roleMenuConfig';
 import {
-  getDefaultProvisionPassword,
+  DEFAULT_ASESI_PASSWORD,
+  DEFAULT_ASESOR_PASSWORD,
   INITIAL_SYSTEM_USERS,
   syncAsesiUsers,
   syncAsesorUsers,
@@ -109,6 +103,7 @@ import {
   deleteSertifikatFromFirestore,
   ensureInitialMasterSeed,
   getPendingSelfRegistration,
+  hasAuthRegisterIntent,
   mapDocToAsesi,
   mapDocToAsesor,
   mapDocToJadwal,
@@ -119,22 +114,20 @@ import {
   mapDocToUser,
   registerAuthUserToMasterUsers,
   saveLspProfileToFirestore,
+  savePublicStatsToFirestore,
   saveRolePermissionsToFirestore,
   saveSertifikatToFirestore,
   subscribeAppSettings,
   subscribeCatalogCollection,
   subscribePiiMasterCollection,
   subscribePublicAsesorDirectory,
+  subscribePublicLandingSettings,
+  subscribePublicSkemaCatalog,
   syncAllPublicAsesorDirectory,
   syncAllUserEmailIndexes,
   syncCollectionDiff,
   verifyRegisteredUserInFirestore
 } from './utils/masterFirestore';
-import {
-  provisionAuthBatchViaBackend,
-  provisionAuthUserViaBackend,
-  verifyGoogleAccountWithBackend
-} from './utils/authApi';
 import {
   deleteAk01FromFirestore,
   deleteApl01SubmissionFromFirestore,
@@ -159,12 +152,6 @@ import {
   saveCbtAttemptToFirestore,
   subscribeCbtAttempts
 } from './utils/cbtFirestore';
-import {
-  deleteSuratTugasFromFirestore,
-  saveBatchSuratTugasToFirestore,
-  saveSuratTugasToFirestore,
-  subscribeSuratTugasAsesor
-} from './utils/suratTugasFirestore';
 import {
   Settings,
   ShieldCheck,
@@ -207,12 +194,17 @@ export default function App() {
 
   // Master & Workflow Firestore-synced state
   const [skemaList, setSkemaList] = useState<SkemaSertifikasi[]>([]);
+  const [publicSkemaList, setPublicSkemaList] = useState<SkemaSertifikasi[]>([]);
+  const [publicSkemaLoaded, setPublicSkemaLoaded] = useState<boolean>(false);
   const [masterMukList, setMasterMukList] = useState<MasterMUK[]>([]);
   const [tukList, setTukList] = useState<TUK[]>([]);
   const [asesiList, setAsesiList] = useState<Asesi[]>([]);
   const [asesorList, setAsesorList] = useState<Asesor[]>([]);
   const [publicAsesorList, setPublicAsesorList] = useState<Asesor[]>([]);
   const [publicAsesorLoaded, setPublicAsesorLoaded] = useState<boolean>(false);
+  const [publicStats, setPublicStats] = useState<PublicStatsConfig | null>(null);
+  const [publicStatsLoaded, setPublicStatsLoaded] = useState<boolean>(false);
+  const [adminSyncVersion, setAdminSyncVersion] = useState<number>(0);
   const [userList, setUserList] = useState<User[]>([]);
   const [jadwalList, setJadwalList] = useState<JadwalUji[]>([]);
   const [sertifikatList, setSertifikatList] = useState<SertifikatData[]>([]);
@@ -223,9 +215,6 @@ export default function App() {
   const [mapa02List, setMapa02List] = useState<MAPA02Data[]>([]);
   const [ak02Decisions, setAk02Decisions] = useState<AK02DecisionData[]>([]);
   const [cbtAttempts, setCbtAttempts] = useState<CbtExamAttemptRecord[]>([]);
-  const [suratTugasList, setSuratTugasList] = useState<SuratTugasAsesor[]>([]);
-  const [preselectedJadwalForSuratTugas, setPreselectedJadwalForSuratTugas] =
-    useState<JadwalUji | null>(null);
 
   const [autoCreateAsesiUser, setAutoCreateAsesiUser] = useState<boolean>(true);
   const [autoCreateAsesorUser, setAutoCreateAsesorUser] = useState<boolean>(true);
@@ -235,7 +224,6 @@ export default function App() {
   );
   const [lspProfile, setLspProfile] = useState<LspProfileConfig>(DEFAULT_LSP_PROFILE);
   const [savingProfile, setSavingProfile] = useState<boolean>(false);
-  const [manualBookModalOpen, setManualBookModalOpen] = useState<boolean>(false);
 
   const [toastState, setToastState] = useState<{
     isOpen: boolean;
@@ -259,7 +247,13 @@ export default function App() {
   const mapa01Ref = useRef<MAPA01Data[]>([]);
   const mapa02Ref = useRef<MAPA02Data[]>([]);
   const rolePermissionsRef = useRef<RoleMenuPermissions>(DEFAULT_ROLE_PERMISSIONS);
-  const authBatchAttemptedRef = useRef<Set<string>>(new Set());
+  const adminSnapshotsLoadedRef = useRef({
+    skema: false,
+    asesor: false,
+    asesi: false,
+    sertifikat: false
+  });
+  const lastSyncedStatsKeyRef = useRef<string>('');
 
   const showToast = (type: AlertType, title: string, message: string) => {
     setToastState({ isOpen: true, type, title, message });
@@ -303,43 +297,15 @@ export default function App() {
 
       try {
         let profile: User | null = null;
-        const isGoogleProvider = fbUser.providerData.some(
-          (provider) => provider.providerId === 'google.com'
-        );
+        const verifyRes = await verifyRegisteredUserInFirestore({
+          firebaseUser: fbUser,
+          asesiList: asesiRef.current,
+          asesorList: asesorRef.current
+        });
 
-        let verifyStatus: 'ok' | 'not_registered' | 'inactive' = 'not_registered';
-        let verifiedProfile: User | null = null;
-
-        try {
-          const idToken = await fbUser.getIdToken();
-          const backendRes = await verifyGoogleAccountWithBackend(idToken);
-          if (backendRes.status === 'ok') {
-            verifyStatus = 'ok';
-            verifiedProfile = backendRes.user;
-          } else if (backendRes.status === 'not_registered' || backendRes.status === 'inactive') {
-            verifyStatus = backendRes.status;
-          } else {
-            const clientVerify = await verifyRegisteredUserInFirestore({
-              firebaseUser: fbUser,
-              asesiList: asesiRef.current,
-              asesorList: asesorRef.current
-            });
-            verifyStatus = clientVerify.status;
-            verifiedProfile = clientVerify.user;
-          }
-        } catch {
-          const clientVerify = await verifyRegisteredUserInFirestore({
-            firebaseUser: fbUser,
-            asesiList: asesiRef.current,
-            asesorList: asesorRef.current
-          });
-          verifyStatus = clientVerify.status;
-          verifiedProfile = clientVerify.user;
-        }
-
-        if (verifyStatus === 'ok' && verifiedProfile) {
-          profile = verifiedProfile;
-        } else if (verifyStatus === 'inactive') {
+        if (verifyRes.status === 'ok') {
+          profile = verifyRes.user;
+        } else if (verifyRes.status === 'inactive') {
           await signOut(auth);
           setCurrentUser(null);
           setViewMode((prev) => (prev === 'dashboard' ? 'login' : prev));
@@ -351,14 +317,12 @@ export default function App() {
           setAuthChecking(false);
           return;
         } else {
-          // Google Sign-In must NEVER auto-create LSP accounts for unregistered emails
-          const pendingReg = !isGoogleProvider
-            ? getPendingSelfRegistration(fbUser.email)
-            : null;
-          if (pendingReg) {
+          // Only allow creating master_users doc if explicit registration intent is active
+          const pendingReg = getPendingSelfRegistration(fbUser.email);
+          if (pendingReg || hasAuthRegisterIntent()) {
             const regRes = await registerAuthUserToMasterUsers({
               firebaseUser: fbUser,
-              fullName: pendingReg.name,
+              fullName: pendingReg?.name,
               asesiList: asesiRef.current,
               asesorList: asesorRef.current
             });
@@ -383,7 +347,7 @@ export default function App() {
                 showToast(
                   'error',
                   'Email Belum Terdaftar',
-                  `Email ${fbUser.email || ''} belum terdaftar pada database Master User (master_users). Hubungi Administrator LSP.`
+                  `Email ${fbUser.email || ''} belum terdaftar pada database Master User (master_users). Silakan daftar terlebih dahulu sebelum masuk.`
                 );
                 return 'login';
               }
@@ -426,23 +390,54 @@ export default function App() {
     return () => unsubAuth();
   }, []);
 
-  // ---------------- PUBLIC ASESOR DIRECTORY LIVE FIRESTORE SUBSCRIPTION ----------------
+  // ---------------- PUBLIC LANDING & CATALOG FIRESTORE SUBSCRIPTIONS ----------------
   useEffect(() => {
-    const unsub = subscribePublicAsesorDirectory(
-      (items, loaded) => {
-        setPublicAsesorList(items);
-        setPublicAsesorLoaded(loaded);
-      },
-      (err) => {
-        console.error('Firestore subscription error [public_asesor_directory]:', err.message);
-      }
-    );
-    return () => unsub();
+    const unsubs = [
+      subscribePublicAsesorDirectory(
+        (items, loaded) => {
+          setPublicAsesorList(items);
+          setPublicAsesorLoaded(loaded);
+        },
+        (err) => {
+          console.error('Firestore subscription error [public_asesor_directory]:', err.message);
+        }
+      ),
+      subscribePublicLandingSettings(
+        (profile) => setLspProfile(profile),
+        (stats, loaded) => {
+          setPublicStats(stats);
+          setPublicStatsLoaded(loaded);
+        },
+        (err) => {
+          console.error('Firestore subscription error [public_settings]:', err.message);
+        }
+      ),
+      subscribePublicSkemaCatalog(
+        (items, loaded) => {
+          const normalized = normalizeSkemaHierarchy(items);
+          setPublicSkemaList(normalized);
+          setPublicSkemaLoaded(loaded);
+        },
+        (err) => {
+          console.error('Firestore subscription error [public_skema]:', err.message);
+        }
+      )
+    ];
+    return () => {
+      unsubs.forEach((u) => u());
+    };
   }, []);
 
   // ---------------- LIVE FIRESTORE SUBSCRIPTIONS & ADMIN BOOTSTRAP ----------------
   useEffect(() => {
     if (!firebaseUser || !firebaseUser.emailVerified) {
+      adminSnapshotsLoadedRef.current = {
+        skema: false,
+        asesor: false,
+        asesi: false,
+        sertifikat: false
+      };
+      lastSyncedStatsKeyRef.current = '';
       skemaRef.current = [];
       mukRef.current = [];
       tukRef.current = [];
@@ -521,6 +516,10 @@ export default function App() {
           const normalized = normalizeSkemaHierarchy(items);
           skemaRef.current = normalized;
           setSkemaList(normalized);
+          if (!adminSnapshotsLoadedRef.current.skema) {
+            adminSnapshotsLoadedRef.current.skema = true;
+            setAdminSyncVersion((v) => v + 1);
+          }
         },
         onSubError(MASTER_COLLECTIONS.SKEMA)
       ),
@@ -566,6 +565,10 @@ export default function App() {
           const sorted = [...items].sort((a, b) => (a.no ?? 999999) - (b.no ?? 999999));
           asesorRef.current = sorted;
           setAsesorList(sorted);
+          if (!adminSnapshotsLoadedRef.current.asesor) {
+            adminSnapshotsLoadedRef.current.asesor = true;
+            setAdminSyncVersion((v) => v + 1);
+          }
           if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
             void syncAllPublicAsesorDirectory(sorted, uid);
           }
@@ -581,6 +584,10 @@ export default function App() {
         (items) => {
           asesiRef.current = items;
           setAsesiList(items);
+          if (!adminSnapshotsLoadedRef.current.asesi) {
+            adminSnapshotsLoadedRef.current.asesi = true;
+            setAdminSyncVersion((v) => v + 1);
+          }
         },
         onSubError(MASTER_COLLECTIONS.ASESI),
         ['email', 'asesorEmail']
@@ -595,31 +602,6 @@ export default function App() {
           setUserList(items);
           if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
             void syncAllUserEmailIndexes(items, uid);
-            const missingAuthUsers = items.filter(
-              (u) =>
-                !u.uid &&
-                u.email &&
-                u.email.includes('@') &&
-                !authBatchAttemptedRef.current.has(u.id)
-            );
-            if (missingAuthUsers.length > 0 && auth.currentUser) {
-              missingAuthUsers.forEach((u) => authBatchAttemptedRef.current.add(u.id));
-              void auth.currentUser
-                .getIdToken()
-                .then((idToken) =>
-                  provisionAuthBatchViaBackend(
-                    idToken,
-                    missingAuthUsers.slice(0, 60).map((u) => ({
-                      userId: u.id,
-                      email: u.email,
-                      name: u.name,
-                      password: getDefaultProvisionPassword(u.role),
-                      status: u.status || (u.is_active === false ? 'Nonaktif' : 'Aktif')
-                    }))
-                  )
-                )
-                .catch(() => {});
-            }
           }
         },
         onSubError(MASTER_COLLECTIONS.USERS),
@@ -633,6 +615,10 @@ export default function App() {
         (items) => {
           sertifikatRef.current = items;
           setSertifikatList(items);
+          if (!adminSnapshotsLoadedRef.current.sertifikat) {
+            adminSnapshotsLoadedRef.current.sertifikat = true;
+            setAdminSyncVersion((v) => v + 1);
+          }
         },
         onSubError(MASTER_COLLECTIONS.SERTIFIKAT),
         ['asesiEmail']
@@ -709,23 +695,52 @@ export default function App() {
     };
   }, [firebaseUser]);
 
-  // Live Firestore subscription for Surat Tugas Asesor (role-scoped)
+  // Keep non-PII public_stats document in Firestore synced with authoritative Admin counts
   useEffect(() => {
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      setSuratTugasList([]);
+    if (
+      !firebaseUser?.emailVerified ||
+      firebaseUser.email !== BOOTSTRAPPED_ADMIN_EMAIL ||
+      !publicStatsLoaded
+    ) {
       return;
     }
-    const unsub = subscribeSuratTugasAsesor(
-      firebaseUser.uid,
-      firebaseUser.email,
-      currentUser?.role,
-      (items) => setSuratTugasList(items),
-      (err) => {
-        console.error('Firestore subscription error [surat_tugas_asesor]:', err.message);
-      }
-    );
-    return () => unsub();
-  }, [firebaseUser, currentUser?.role]);
+    const loaded = adminSnapshotsLoadedRef.current;
+    if (!loaded.skema || !loaded.asesor || !loaded.asesi || !loaded.sertifikat) {
+      return;
+    }
+    const desired = {
+      asesiCount: asesiList.length,
+      asesorCount: asesorList.length,
+      skemaCount: skemaList.filter((s) => s.status === 'Aktif').length,
+      sertifikatCount: sertifikatList.filter((s) => s.status !== 'Dicabut').length
+    };
+    const desiredKey = JSON.stringify(desired);
+    const currentKey = publicStats
+      ? JSON.stringify({
+          asesiCount: publicStats.asesiCount,
+          asesorCount: publicStats.asesorCount,
+          skemaCount: publicStats.skemaCount,
+          sertifikatCount: publicStats.sertifikatCount
+        })
+      : '';
+    if (desiredKey === currentKey || desiredKey === lastSyncedStatsKeyRef.current) {
+      return;
+    }
+    lastSyncedStatsKeyRef.current = desiredKey;
+    void savePublicStatsToFirestore(desired, firebaseUser.uid).catch((err) => {
+      lastSyncedStatsKeyRef.current = '';
+      console.error('Public stats sync warning:', err);
+    });
+  }, [
+    firebaseUser,
+    asesiList,
+    asesorList,
+    skemaList,
+    sertifikatList,
+    publicStats,
+    publicStatsLoaded,
+    adminSyncVersion
+  ]);
 
   // Enrich linked entity IDs (asesiId / asesorId) on currentUser when directory loads
   useEffect(() => {
@@ -1145,65 +1160,15 @@ export default function App() {
     }
   };
 
-  const triggerBatchAuthProvision = async (targetUsers: User[]) => {
-    if (!auth.currentUser) return;
-    const candidates = targetUsers.filter(
-      (u) => !u.uid && u.email && u.email.includes('@')
-    );
-    if (candidates.length === 0) return;
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      await provisionAuthBatchViaBackend(
-        idToken,
-        candidates.slice(0, 60).map((u) => ({
-          userId: u.id,
-          email: u.email,
-          name: u.name,
-          password: getDefaultProvisionPassword(u.role),
-          status: u.status || (u.is_active === false ? 'Nonaktif' : 'Aktif')
-        }))
-      );
-    } catch {
-      // background auth provisioning failure does not block Firestore master sync
-    }
-  };
-
-  const handleProvisionAuthUser = async (payload: {
-    userId: string;
-    email: string;
-    password?: string;
-    name: string;
-    status: 'Aktif' | 'Nonaktif';
-    mustChangePassword?: boolean;
-  }): Promise<{ uid?: string; error?: string }> => {
-    if (!auth.currentUser) {
-      return { error: 'Sesi Firebase Admin tidak ditemukan.' };
-    }
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      const res = await provisionAuthUserViaBackend(idToken, payload);
-      if (res.ok && res.uid) {
-        return { uid: res.uid };
-      }
-      return { error: res.message || 'Gagal menyinkronkan akun ke Firebase Authentication.' };
-    } catch (err) {
-      return {
-        error: err instanceof Error ? err.message : 'Gagal menghubungi server provisioning Auth.'
-      };
-    }
-  };
-
   const handleSyncAsesiUsers = (): number => {
     const synced = syncAsesiUsers(asesiRef.current, userRef.current);
     updateUserListWithSync(synced);
-    void triggerBatchAuthProvision(synced);
     return synced.filter((u) => u.role === 'asesi').length;
   };
 
   const handleSyncAsesorUsers = (): number => {
     const synced = syncAsesorUsers(asesorRef.current, userRef.current);
     updateUserListWithSync(synced);
-    void triggerBatchAuthProvision(synced);
     return synced.filter((u) => u.role === 'asesor').length;
   };
 
@@ -1409,22 +1374,6 @@ export default function App() {
     await deleteCbtAttemptFromFirestore(id);
   };
 
-  const handleSaveSuratTugas = async (item: SuratTugasAsesor) => {
-    const ownerUid = getActiveOwnerUid();
-    if (!ownerUid) return;
-    await saveSuratTugasToFirestore(item, ownerUid);
-  };
-
-  const handleSaveBatchSuratTugas = async (items: SuratTugasAsesor[]) => {
-    const ownerUid = getActiveOwnerUid();
-    if (!ownerUid) return;
-    await saveBatchSuratTugasToFirestore(items, ownerUid);
-  };
-
-  const handleDeleteSuratTugas = async (id: string) => {
-    await deleteSuratTugasFromFirestore(id);
-  };
-
   // ---------------- NAVIGATION & AUTH HANDLERS ----------------
 
   const handleLoginSuccess = (user: User) => {
@@ -1497,18 +1446,17 @@ export default function App() {
               )
             },
             {
-              key: 'uid',
-              label: 'Status Auth & Role ID',
-              render: (v: string | undefined, row: User) => (
-                <span
-                  className={`px-2 py-0.5 rounded font-semibold text-[11px] border ${
-                    v
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-amber-50 text-amber-800 border-amber-200'
-                  }`}
-                >
-                  R{row.role_id || getRoleIdFromRole(row.role)} · {v ? 'Firebase Auth' : 'Siap Aktivasi'}
-                </span>
+              key: 'password',
+              label: 'Password Default',
+              render: (v: string, row: User) => (
+                <code className="px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 font-bold text-[11px]">
+                  {v ||
+                    (row.role === 'asesi'
+                      ? DEFAULT_ASESI_PASSWORD
+                      : row.role === 'asesor'
+                        ? DEFAULT_ASESOR_PASSWORD
+                        : 'password123')}
+                </code>
               )
             },
             {
@@ -1676,7 +1624,6 @@ export default function App() {
           autoCreateAsesorUser={autoCreateAsesorUser}
           onToggleAutoCreateAsesorUser={setAutoCreateAsesorUser}
           onSyncAsesorUsers={handleSyncAsesorUsers}
-          onProvisionAuthUser={handleProvisionAuthUser}
           onNavigateToAsesi={() => setActiveDashboardMenu('master-asesi')}
           onNavigateToAsesor={() => setActiveDashboardMenu('master-asesor')}
         />
@@ -1713,50 +1660,6 @@ export default function App() {
           tukList={tukList}
           asesorList={asesorList}
           onNavigateToAsesi={() => setActiveDashboardMenu('master-asesi')}
-          onCreateSuratTugas={
-            currentUser?.role === 'admin'
-              ? (jadwal) => {
-                  setPreselectedJadwalForSuratTugas(jadwal);
-                  setActiveDashboardMenu('surat-tugas-buat');
-                }
-              : undefined
-          }
-        />
-      );
-    }
-
-    if (
-      activeDashboardMenu === 'surat-tugas-daftar' ||
-      activeDashboardMenu === 'surat-tugas-buat' ||
-      activeDashboardMenu === 'surat-tugas-riwayat'
-    ) {
-      if (!currentUser) return null;
-      const subTabMap: Record<string, SuratTugasSubTab> = {
-        'surat-tugas-daftar': 'daftar',
-        'surat-tugas-buat': 'buat',
-        'surat-tugas-riwayat': 'riwayat'
-      };
-      const reverseTabMap: Record<SuratTugasSubTab, string> = {
-        daftar: 'surat-tugas-daftar',
-        buat: 'surat-tugas-buat',
-        riwayat: 'surat-tugas-riwayat'
-      };
-      return (
-        <SuratTugasAsesorView
-          activeSubTab={subTabMap[activeDashboardMenu] || 'daftar'}
-          onChangeSubTab={(tab) => setActiveDashboardMenu(reverseTabMap[tab])}
-          currentUser={currentUser}
-          suratTugasList={suratTugasList}
-          jadwalList={jadwalList}
-          asesorList={asesorList}
-          asesiList={asesiList}
-          tukList={tukList}
-          lspProfile={lspProfile}
-          preselectedJadwal={preselectedJadwalForSuratTugas}
-          onClearPreselectedJadwal={() => setPreselectedJadwalForSuratTugas(null)}
-          onSaveSuratTugas={handleSaveSuratTugas}
-          onSaveBatchSuratTugas={handleSaveBatchSuratTugas}
-          onDeleteSuratTugas={handleDeleteSuratTugas}
         />
       );
     }
@@ -2083,16 +1986,6 @@ export default function App() {
       );
     }
 
-    if (activeDashboardMenu === 'manual-book') {
-      return (
-        <ManualBookView
-          currentRole={currentUser?.role}
-          lspProfile={lspProfile}
-          onNavigateToMenu={(menuId) => setActiveDashboardMenu(menuId)}
-        />
-      );
-    }
-
     if (activeDashboardMenu === 'pengaturan-role') {
       return (
         <RoleMenuSettingsView
@@ -2361,10 +2254,6 @@ export default function App() {
         <>
           <Header
             onNavigate={(nav) => {
-              if (nav === 'manual-book') {
-                setManualBookModalOpen(true);
-                return;
-              }
               if (nav === 'verify-cert') {
                 if (currentUser && firebaseUser?.emailVerified) {
                   setActiveDashboardMenu(
@@ -2413,10 +2302,18 @@ export default function App() {
               }
             }}
             onSelectSkemaDaftar={handleSelectSkemaDaftar}
-            skemaList={firebaseUser?.emailVerified ? skemaList : INITIAL_SKEMA}
+            skemaList={
+              firebaseUser?.emailVerified && adminSnapshotsLoadedRef.current.skema
+                ? skemaList.filter((s) => s.status === 'Aktif')
+                : publicSkemaLoaded
+                  ? publicSkemaList
+                  : INITIAL_SKEMA
+            }
             jadwalList={firebaseUser?.emailVerified ? jadwalList : INITIAL_JADWAL}
             asesorList={
-              firebaseUser?.emailVerified && firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL
+              firebaseUser?.emailVerified &&
+              firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+              adminSnapshotsLoadedRef.current.asesor
                 ? asesorList
                 : publicAsesorLoaded && publicAsesorList.length > 0
                   ? publicAsesorList
@@ -2424,15 +2321,49 @@ export default function App() {
                     ? asesorList
                     : INITIAL_ASESOR
             }
-            asesiCount={firebaseUser?.emailVerified ? asesiList.length : undefined}
+            asesiCount={
+              firebaseUser?.emailVerified &&
+              firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+              adminSnapshotsLoadedRef.current.asesi
+                ? asesiList.length
+                : publicStatsLoaded && publicStats
+                  ? publicStats.asesiCount
+                  : firebaseUser?.emailVerified && asesiList.length > 0
+                    ? asesiList.length
+                    : 0
+            }
             asesorCount={
-              firebaseUser?.emailVerified && firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL
+              firebaseUser?.emailVerified &&
+              firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+              adminSnapshotsLoadedRef.current.asesor
                 ? asesorList.length
                 : publicAsesorLoaded && publicAsesorList.length > 0
                   ? publicAsesorList.length
-                  : firebaseUser?.emailVerified && asesorList.length > 0
-                    ? asesorList.length
-                    : INITIAL_ASESOR.length
+                  : publicStatsLoaded && publicStats
+                    ? publicStats.asesorCount
+                    : firebaseUser?.emailVerified && asesorList.length > 0
+                      ? asesorList.length
+                      : INITIAL_ASESOR.length
+            }
+            skemaCount={
+              firebaseUser?.emailVerified && adminSnapshotsLoadedRef.current.skema
+                ? skemaList.filter((s) => s.status === 'Aktif').length
+                : publicSkemaLoaded
+                  ? publicSkemaList.length
+                  : publicStatsLoaded && publicStats
+                    ? publicStats.skemaCount
+                    : INITIAL_SKEMA.length
+            }
+            sertifikatCount={
+              firebaseUser?.emailVerified &&
+              firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+              adminSnapshotsLoadedRef.current.sertifikat
+                ? sertifikatList.filter((s) => s.status !== 'Dicabut').length
+                : publicStatsLoaded && publicStats
+                  ? publicStats.sertifikatCount
+                  : firebaseUser?.emailVerified
+                    ? sertifikatList.filter((s) => s.status !== 'Dicabut').length
+                    : 0
             }
             sertifikatList={firebaseUser?.emailVerified ? sertifikatList : []}
             lspProfile={lspProfile}
@@ -2444,32 +2375,11 @@ export default function App() {
         <LoginPage
           onLoginSuccess={handleLoginSuccess}
           onBackToLanding={() => setViewMode('landing')}
-          onOpenManualBook={() => setManualBookModalOpen(true)}
           users={userList}
         />
       )}
 
-      {viewMode === 'dashboard' && currentUser && currentUser.mustChangePassword && (
-        <ForceChangePasswordModal
-          user={currentUser}
-          onPasswordChanged={(updatedUser) => {
-            setCurrentUser(updatedUser);
-            setUserList((prev) =>
-              prev.map((u) =>
-                u.id === updatedUser.id ? { ...u, mustChangePassword: false } : u
-              )
-            );
-            showToast(
-              'success',
-              'Kata Sandi Diperbarui',
-              'Kata sandi baru berhasil disimpan. Selamat datang di Dashboard LSP UNINDRA.'
-            );
-          }}
-          onLogout={() => void handleLogout()}
-        />
-      )}
-
-      {viewMode === 'dashboard' && currentUser && !currentUser.mustChangePassword && (
+      {viewMode === 'dashboard' && currentUser && (
         <DashboardLayout
           user={currentUser}
           activeMenu={activeDashboardMenu}
@@ -2493,24 +2403,6 @@ export default function App() {
           onBackToLanding={() => setViewMode('landing')}
           users={userList}
         />
-      )}
-
-      {manualBookModalOpen && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setManualBookModalOpen(false);
-          }}
-          className="fixed inset-0 z-[70] bg-slate-900/70 backdrop-blur-sm overflow-y-auto p-3 sm:p-6"
-        >
-          <div className="max-w-6xl mx-auto">
-            <ManualBookView
-              currentRole={currentUser?.role}
-              lspProfile={lspProfile}
-              isModal
-              onClose={() => setManualBookModalOpen(false)}
-            />
-          </div>
-        </div>
       )}
 
       <SweetAlert

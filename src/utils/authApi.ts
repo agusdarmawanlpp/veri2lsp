@@ -1,232 +1,182 @@
-import { User } from '../types';
+import { getApps, initializeApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  inMemoryPersistence,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  setPersistence,
+  signOut,
+  updateProfile
+} from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from '../firebase';
+import { DEFAULT_INITIAL_PASSWORD } from './asesiUserSync';
 
-export interface UsernameLoginResult {
-  ok: boolean;
-  customToken?: string;
-  user?: User;
-  status?: number;
-  code?: string;
-  message?: string;
-}
-
-export type GoogleBackendVerifyResult =
-  | { status: 'ok'; user: User }
-  | { status: 'not_registered'; message?: string }
-  | { status: 'inactive'; message?: string }
-  | { status: 'bootstrap_needed' }
-  | { status: 'unavailable' };
+const EMAIL_REGEX = /^[a-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+const PROVISIONER_APP_NAME = 'lsp-auth-provisioner';
 
 export interface ProvisionAuthUserResult {
   ok: boolean;
   uid?: string;
-  email?: string;
+  authEmail?: string;
+  verificationSent?: boolean;
   code?: string;
   message?: string;
 }
 
-export const loginWithUsernameApi = async (
-  identifier: string,
-  password: string
-): Promise<UsernameLoginResult> => {
-  try {
-    const resp = await fetch('/api/auth/login-username', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier, password })
-    });
+const getProvisionerAuth = async () => {
+  const existing = getApps().find((app) => app.name === PROVISIONER_APP_NAME);
+  const workerApp = existing || initializeApp(firebaseConfig, PROVISIONER_APP_NAME);
+  const workerAuth = getAuth(workerApp);
+  await setPersistence(workerAuth, inMemoryPersistence);
+  return workerAuth;
+};
 
-    const data = (await resp.json().catch(() => ({}))) as {
-      customToken?: string;
-      user?: User;
-      error?: string;
-      code?: string;
+/**
+ * Provisions a Firebase Authentication Email/Password account using an isolated
+ * secondary FirebaseApp instance so the signed-in Administrator session is preserved.
+ * Never fabricates authEmail or claims success if Firebase Auth rejects creation.
+ */
+export const provisionAuthUserViaClient = async (payload: {
+  email: string;
+  password?: string;
+  displayName?: string;
+}): Promise<ProvisionAuthUserResult> => {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  if (!EMAIL_REGEX.test(cleanEmail)) {
+    return {
+      ok: false,
+      code: 'INVALID_EMAIL',
+      message: 'Alamat email tidak valid untuk provisioning Firebase Authentication.'
     };
+  }
 
-    if (resp.ok && data.customToken && data.user) {
+  const effectivePassword = (payload.password || DEFAULT_INITIAL_PASSWORD).trim();
+  if (effectivePassword.length < 6 || effectivePassword.length > 120) {
+    return {
+      ok: false,
+      code: 'WEAK_PASSWORD',
+      message: 'Kata sandi Firebase Authentication minimal 6 karakter.'
+    };
+  }
+
+  let workerAuth: ReturnType<typeof getAuth> | null = null;
+  try {
+    workerAuth = await getProvisionerAuth();
+    const cred = await createUserWithEmailAndPassword(
+      workerAuth,
+      cleanEmail,
+      effectivePassword
+    );
+
+    if (payload.displayName?.trim()) {
+      await updateProfile(cred.user, {
+        displayName: payload.displayName.trim().slice(0, 150)
+      });
+    }
+
+    let verificationSent = false;
+    try {
+      await sendEmailVerification(cred.user);
+      verificationSent = true;
+    } catch {
+      verificationSent = false;
+    }
+
+    const createdUid = cred.user.uid;
+    await signOut(workerAuth);
+
+    return {
+      ok: true,
+      uid: createdUid,
+      authEmail: cleanEmail,
+      verificationSent
+    };
+  } catch (err) {
+    if (workerAuth) {
+      try {
+        await signOut(workerAuth);
+      } catch {
+        // ignore secondary signOut failure
+      }
+    }
+
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code)
+        : '';
+    const message = err instanceof Error ? err.message : String(err);
+
+    if (
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/configuration-not-found' ||
+      message.includes('PASSWORD_LOGIN_DISABLED')
+    ) {
       return {
-        ok: true,
-        customToken: data.customToken,
-        user: data.user
+        ok: false,
+        code: 'PASSWORD_LOGIN_DISABLED',
+        message:
+          'Provider Email/Password belum diaktifkan di Firebase Console -> Authentication -> Sign-in method. Aktivasi akun Firebase Auth belum dapat dijalankan.'
+      };
+    }
+
+    if (code === 'auth/email-already-in-use') {
+      return {
+        ok: false,
+        code: 'EMAIL_ALREADY_IN_USE',
+        message: `Email ${cleanEmail} sudah terdaftar di Firebase Authentication. Pada project Starter Tier, password akun yang sudah ada hanya dapat diubah oleh pengguna sendiri atau melalui tautan Reset Password.`
+      };
+    }
+
+    if (code === 'auth/weak-password') {
+      return {
+        ok: false,
+        code: 'WEAK_PASSWORD',
+        message: 'Kata sandi terlalu lemah menurut kebijakan Firebase Authentication.'
       };
     }
 
     return {
       ok: false,
-      status: resp.status || 500,
-      code: data.code,
-      message: data.error || 'Login dengan username dan password gagal.'
-    };
-  } catch {
-    return {
-      ok: false,
-      status: 503,
-      code: 'NETWORK_UNAVAILABLE',
-      message: 'Server autentikasi tidak dapat dijangkau.'
+      code: code || 'PROVISION_FAILED',
+      message: `Gagal membuat akun Firebase Authentication: ${message}`
     };
   }
 };
 
-export const verifyGoogleAccountWithBackend = async (
-  idToken: string
-): Promise<GoogleBackendVerifyResult> => {
-  try {
-    const resp = await fetch('/api/auth/verify-google', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`
-      }
-    });
-
-    const data = (await resp.json().catch(() => ({}))) as {
-      status?: string;
-      user?: User;
-      error?: string;
-      code?: string;
-    };
-
-    if (resp.ok && data.status === 'ok' && data.user) {
-      return { status: 'ok', user: data.user };
-    }
-    if (resp.status === 404 && data.status === 'bootstrap_needed') {
-      return { status: 'bootstrap_needed' };
-    }
-    if (resp.status === 404 && data.status === 'not_registered') {
-      return { status: 'not_registered', message: data.error };
-    }
-    if (resp.status === 403 && data.status === 'inactive') {
-      return { status: 'inactive', message: data.error };
-    }
-    return { status: 'unavailable' };
-  } catch {
-    return { status: 'unavailable' };
-  }
-};
-
-export interface ChangePasswordResult {
-  ok: boolean;
-  user?: User;
-  status?: number;
-  code?: string;
-  message?: string;
-}
-
-export const changePasswordViaBackend = async (
-  idToken: string,
-  payload: {
-    newPassword: string;
-    currentPassword?: string;
-  }
-): Promise<ChangePasswordResult> => {
-  try {
-    const resp = await fetch('/api/auth/change-password', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`
-      },
-      body: JSON.stringify(payload)
-    });
-
-    const data = (await resp.json().catch(() => ({}))) as {
-      ok?: boolean;
-      user?: User;
-      error?: string;
-      code?: string;
-    };
-
-    if (resp.ok && data.ok && data.user) {
-      return { ok: true, user: data.user };
-    }
-
+export const sendPasswordResetViaClient = async (
+  rawEmail: string
+): Promise<{ ok: boolean; code?: string; message?: string }> => {
+  const cleanEmail = rawEmail.trim().toLowerCase();
+  if (!EMAIL_REGEX.test(cleanEmail)) {
     return {
       ok: false,
-      status: resp.status || 500,
-      code: data.code,
-      message: data.error || 'Gagal memperbarui kata sandi.'
-    };
-  } catch {
-    return {
-      ok: false,
-      status: 503,
-      code: 'NETWORK_UNAVAILABLE',
-      message: 'Server autentikasi tidak dapat dijangkau.'
+      code: 'INVALID_EMAIL',
+      message: 'Alamat email tidak valid untuk pengiriman tautan reset kata sandi.'
     };
   }
-};
-
-export const provisionAuthUserViaBackend = async (
-  idToken: string,
-  payload: {
-    userId?: string;
-    email: string;
-    password?: string;
-    name?: string;
-    status?: 'Aktif' | 'Nonaktif';
-    mustChangePassword?: boolean;
-  }
-): Promise<ProvisionAuthUserResult> => {
   try {
-    const resp = await fetch('/api/auth/admin/provision-user', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`
-      },
-      body: JSON.stringify(payload)
-    });
-
-    const data = (await resp.json().catch(() => ({}))) as {
-      uid?: string;
-      email?: string;
-      error?: string;
-      code?: string;
-    };
-
-    if (resp.ok && data.uid && data.email) {
-      return { ok: true, uid: data.uid, email: data.email };
+    await sendPasswordResetEmail(auth, cleanEmail);
+    return { ok: true };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code)
+        : '';
+    const message = err instanceof Error ? err.message : String(err);
+    if (code === 'auth/operation-not-allowed' || message.includes('PASSWORD_LOGIN_DISABLED')) {
+      return {
+        ok: false,
+        code: 'PASSWORD_LOGIN_DISABLED',
+        message:
+          'Provider Email/Password belum diaktifkan di Firebase Console sehingga reset password email belum aktif.'
+      };
     }
-
     return {
       ok: false,
-      code: data.code,
-      message: data.error || 'Gagal menyinkronkan akun ke Firebase Authentication.'
+      code: code || 'RESET_FAILED',
+      message: `Gagal mengirim tautan reset password: ${message}`
     };
-  } catch {
-    return {
-      ok: false,
-      code: 'NETWORK_UNAVAILABLE',
-      message: 'Server provisioning Firebase Auth tidak dapat dijangkau.'
-    };
-  }
-};
-
-export const provisionAuthBatchViaBackend = async (
-  idToken: string,
-  users: Array<{
-    userId: string;
-    email: string;
-    password: string;
-    name: string;
-    status?: 'Aktif' | 'Nonaktif';
-  }>
-): Promise<Array<{ userId: string; uid: string; email: string }>> => {
-  if (users.length === 0) return [];
-  try {
-    const resp = await fetch('/api/auth/admin/provision-batch', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`
-      },
-      body: JSON.stringify({ users })
-    });
-    if (!resp.ok) return [];
-    const data = (await resp.json().catch(() => ({}))) as {
-      provisioned?: Array<{ userId: string; uid: string; email: string }>;
-    };
-    return Array.isArray(data.provisioned) ? data.provisioned : [];
-  } catch {
-    return [];
   }
 };

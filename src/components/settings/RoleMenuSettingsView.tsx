@@ -26,7 +26,10 @@ interface RoleMenuSettingsViewProps {
   permissions: RoleMenuPermissions;
   onSavePermissions: (updated: RoleMenuPermissions) => void;
   currentRole: Role;
-  onSwitchDemoRole: (role: Role) => void;
+  onSwitchDemoRole?: (role: Role) => void;
+  isImpersonating?: boolean;
+  onExitSimulation?: () => void;
+  simulatingLoading?: boolean;
 }
 
 const CONFIGURABLE_ROLES: Role[] = ['adminTUK', 'asesor', 'asesi', 'pimpinan'];
@@ -36,7 +39,10 @@ export const RoleMenuSettingsView: React.FC<RoleMenuSettingsViewProps> = ({
   permissions,
   onSavePermissions,
   currentRole,
-  onSwitchDemoRole
+  onSwitchDemoRole,
+  isImpersonating = false,
+  onExitSimulation,
+  simulatingLoading = false
 }) => {
   const [draft, setDraft] = useState<RoleMenuPermissions>(() => ({
     ...permissions,
@@ -201,18 +207,44 @@ export const RoleMenuSettingsView: React.FC<RoleMenuSettingsViewProps> = ({
                 </p>
               </div>
 
-              <button
-                onClick={() => onSwitchDemoRole(role)}
-                disabled={isCurrent}
-                className={`w-full py-1.5 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-1 ${
-                  isCurrent
-                    ? 'bg-blue-50 text-[#0D6EFD] cursor-default'
-                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                {isCurrent ? 'Sedang Aktif Dipakai' : `Simulasi Role ${meta.shortLabel}`}
-              </button>
+              {role === 'admin' && isImpersonating && onExitSimulation ? (
+                <button
+                  type="button"
+                  disabled={simulatingLoading}
+                  onClick={onExitSimulation}
+                  className="w-full py-1.5 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-1 bg-amber-100 hover:bg-amber-200 text-amber-900 disabled:opacity-50"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  {simulatingLoading ? 'Mengalihkan...' : 'Kembali ke Akun Admin'}
+                </button>
+              ) : onSwitchDemoRole ? (
+                <button
+                  type="button"
+                  onClick={() => onSwitchDemoRole(role)}
+                  disabled={isCurrent || simulatingLoading}
+                  className={`w-full py-1.5 rounded-xl text-[11px] font-bold transition-colors flex items-center justify-center gap-1 disabled:opacity-60 ${
+                    isCurrent
+                      ? 'bg-blue-50 text-[#0D6EFD] cursor-default'
+                      : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  {isCurrent
+                    ? 'Sedang Aktif Dipakai'
+                    : simulatingLoading
+                      ? 'Mengalihkan...'
+                      : `Simulasi Akun ${meta.shortLabel}`}
+                </button>
+              ) : (
+                <div
+                  className={`w-full py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 ${
+                    isCurrent ? 'bg-blue-50 text-[#0D6EFD]' : 'bg-gray-50 text-gray-500'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {isCurrent ? 'Role Sesi Aktif' : 'Otorisasi Server Aktif'}
+                </div>
+              )}
             </div>
           );
         })}

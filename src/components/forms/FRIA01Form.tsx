@@ -1,5 +1,4 @@
 import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
   Calendar,
@@ -8,14 +7,12 @@ import {
   ClipboardCheck,
   Cloud,
   CloudOff,
-  Database,
   Lock,
   RotateCcw,
   Save,
   ShieldCheck,
   XCircle
 } from 'lucide-react';
-import { auth, googleAuthProvider } from '../../firebase';
 import { INITIAL_SKEMA } from '../../data/mockData';
 import {
   APL01Data,
@@ -31,6 +28,11 @@ import {
   saveIA01ObservationToFirestore,
   subscribeIA01Observations
 } from '../../utils/ia01Firestore';
+import {
+  getAuthenticatedUser,
+  isSheetsSessionActive,
+  subscribeAuthSession
+} from '../../utils/sheetsApiClient';
 import { SignaturePad } from '../common/SignaturePad';
 import { SweetAlert } from '../common/SweetAlert';
 
@@ -186,8 +188,9 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
   asesiList = [],
   jadwalList = []
 }) => {
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
-  const [isConnectingAuth, setIsConnectingAuth] = useState(false);
+  const [sessionUser, setSessionUser] = useState<User | null>(
+    () => getAuthenticatedUser() || currentUser || null
+  );
   const [firestoreRecords, setFirestoreRecords] = useState<Record<string, IA01ObservationData>>(
     {}
   );
@@ -195,21 +198,27 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      if (!user) {
+    setSessionUser(getAuthenticatedUser() || currentUser || null);
+    const unsub = subscribeAuthSession((user) => {
+      const next = user || currentUser || null;
+      setSessionUser(next);
+      if (!next) {
         setFirestoreRecords({});
       }
     });
     return () => unsub();
-  }, []);
+  }, [currentUser]);
+
+  const activeSessionReady = isSheetsSessionActive() || Boolean(sessionUser);
+  const activeUid = sessionUser?.id || currentUser?.id || '';
+  const activeEmail = sessionUser?.email || currentUser?.email || sessionUser?.username || '';
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!activeSessionReady) return;
     setFirestoreError('');
     const unsub = subscribeIA01Observations(
-      firebaseUser.uid,
-      firebaseUser.email,
+      activeUid,
+      activeEmail,
       (list) => {
         const map: Record<string, IA01ObservationData> = {};
         list.forEach((rec) => {
@@ -223,7 +232,7 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
       }
     );
     return () => unsub();
-  }, [firebaseUser]);
+  }, [activeSessionReady, activeUid, activeEmail]);
 
   const [selectedAsesiId, setSelectedAsesiId] = useState<string>(
     () =>
@@ -304,33 +313,12 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
   });
 
   const existingInFirestore = firestoreRecords[activeDocId];
+  const isAdminAuth = sessionUser?.role === 'admin' || currentUser?.role === 'admin';
   const isLockedTerminalForNonAdmin = Boolean(
     existingInFirestore &&
       existingInFirestore.rekomendasi !== 'Proses' &&
-      firebaseUser?.email !== 'agusdarmawanlpp@gmail.com'
+      !isAdminAuth
   );
-
-  const handleConnectFirebase = async (): Promise<FirebaseUser | null> => {
-    setIsConnectingAuth(true);
-    try {
-      const res = await signInWithPopup(auth, googleAuthProvider);
-      setFirebaseUser(res.user);
-      return res.user;
-    } catch (err) {
-      setAlertState({
-        isOpen: true,
-        type: 'warning',
-        title: 'Autentikasi Database Diperlukan',
-        message:
-          err instanceof Error
-            ? `Gagal menghubungkan akun Google untuk akses Firestore: ${err.message}`
-            : 'Gagal menghubungkan akun Google untuk database.'
-      });
-      return null;
-    } finally {
-      setIsConnectingAuth(false);
-    }
-  };
 
   const itemMap = useMemo(() => {
     const map: Record<string, IA01ObservasiItem> = {};
@@ -418,45 +406,37 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
     saveLocalIa01(payload);
     setIa01Data(payload);
 
-    let activeAuthUser = firebaseUser;
-    if (!activeAuthUser) {
-      activeAuthUser = await handleConnectFirebase();
-      if (!activeAuthUser) {
-        setAlertState({
-          isOpen: true,
-          type: 'info',
-          title: 'Tersimpan di Cache Lokal',
-          message:
-            'Penilaian FR.IA.01 tersimpan secara lokal di browser. Hubungkan akun Google Anda untuk menyinkronkannya ke database Firestore.'
-        });
-        return;
-      }
+    if (!activeSessionReady) {
+      setAlertState({
+        isOpen: true,
+        type: 'info',
+        title: 'Tersimpan di Cache Lokal',
+        message:
+          'Penilaian FR.IA.01 tersimpan secara lokal di browser. Masuk dengan akun Anda untuk menyinkronkannya ke database Google Sheets.'
+      });
+      return;
     }
 
     setIsSaving(true);
     try {
-      const saved = await saveIA01ObservationToFirestore(
-        payload,
-        activeAuthUser.uid,
-        Boolean(existingInFirestore)
-      );
+      const saved = await saveIA01ObservationToFirestore(payload, activeUid);
       saveLocalIa01(saved);
       setIa01Data(saved);
       setAlertState({
         isOpen: true,
         type: 'success',
         title: 'FR.IA.01 Tersimpan ke Database!',
-        message: `Hasil ceklis observasi unjuk kerja untuk ${saved.asesiName} (${saved.kompetenCount} K / ${saved.belumKompetenCount} BK · Rekomendasi: ${saved.rekomendasi}) berhasil disimpan ke database Firestore.`
+        message: `Hasil ceklis observasi unjuk kerja untuk ${saved.asesiName} (${saved.kompetenCount} K / ${saved.belumKompetenCount} BK · Rekomendasi: ${saved.rekomendasi}) berhasil disimpan ke database Google Sheets.`
       });
     } catch (err) {
       setAlertState({
         isOpen: true,
         type: 'error',
-        title: 'Gagal Menyimpan ke Firestore',
+        title: 'Gagal Menyimpan ke Google Sheets',
         message:
           err instanceof Error
-            ? `Data tersimpan lokal, namun penulisan Firestore gagal: ${err.message}`
-            : 'Gagal menyimpan ke database Firestore.'
+            ? `Data tersimpan lokal, namun penulisan Google Sheets gagal: ${err.message}`
+            : 'Gagal menyimpan ke database Google Sheets.'
       });
     } finally {
       setIsSaving(false);
@@ -505,20 +485,20 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
             </span>
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded font-semibold text-[11px] border ${
-                firebaseUser
+                activeSessionReady
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-slate-50 text-gray-600 border-gray-200'
               }`}
             >
-              {firebaseUser ? (
+              {activeSessionReady ? (
                 <>
                   <Cloud className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Database Terhubung ({firebaseUser.email})</span>
+                  <span>Google Sheets Terhubung ({activeEmail || 'Aktif'})</span>
                 </>
               ) : (
                 <>
                   <CloudOff className="w-3.5 h-3.5 text-gray-400" />
-                  <span>Database Belum Terhubung</span>
+                  <span>Mode Penyimpanan Lokal</span>
                 </>
               )}
             </span>
@@ -550,17 +530,6 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
             <div className="px-3 py-2 rounded-xl bg-slate-50 border border-gray-200 text-xs font-bold text-gray-800 tabular-nums">
               Dinilai: {assessedCount}/{totalKuk} KUK ({kompetenCount} K · {belumKompetenCount} BK)
             </div>
-            {!firebaseUser && (
-              <button
-                type="button"
-                onClick={handleConnectFirebase}
-                disabled={isConnectingAuth}
-                className="px-3.5 py-2 text-xs font-bold text-white bg-[#0D6EFD] hover:bg-blue-700 rounded-xl shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <Database className="w-3.5 h-3.5" />
-                <span>{isConnectingAuth ? 'Menghubungkan...' : 'Hubungkan Database'}</span>
-              </button>
-            )}
           </div>
         </div>
       </div>
@@ -869,8 +838,8 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
             onClick={() => handleSaveObservation()}
             className="px-6 py-2.5 rounded-xl bg-[#0D6EFD] hover:bg-blue-700 text-white font-bold text-xs shadow-md inline-flex items-center gap-2 disabled:opacity-50"
           >
-            <Database className="w-4 h-4" />
-            <span>{isSaving ? 'Menyimpan ke Firestore...' : 'Simpan & Finalisasi ke Database'}</span>
+            <Cloud className="w-4 h-4" />
+            <span>{isSaving ? 'Menyimpan ke Google Sheets...' : 'Simpan & Finalisasi ke Database'}</span>
           </button>
         </div>
       </div>
@@ -949,7 +918,7 @@ const FRIA01FormContent: React.FC<FRIA01FormProps> = ({
                         >
                           {inCloud ? (
                             <>
-                              <Cloud className="w-3 h-3" /> Firestore
+                              <Cloud className="w-3 h-3" /> Google Sheets
                             </>
                           ) : (
                             'Lokal'
