@@ -1,4 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
   Calendar,
@@ -23,6 +24,7 @@ import {
   UserCheck,
   XCircle
 } from 'lucide-react';
+import { auth, googleAuthProvider } from '../../firebase';
 import { INITIAL_ASESOR, INITIAL_SKEMA } from '../../data/mockData';
 import {
   AK03FeedbackData,
@@ -44,11 +46,6 @@ import {
 } from '../../utils/ak03Firestore';
 import { exportAk03Pdf } from '../../utils/ak03PdfExport';
 import { sanitizeSafeId } from '../../utils/ia01Firestore';
-import {
-  getAuthenticatedUser,
-  isSheetsSessionActive,
-  subscribeAuthSession
-} from '../../utils/sheetsApiClient';
 import { SignaturePad } from '../common/SignaturePad';
 import { AlertType, SweetAlert } from '../common/SweetAlert';
 
@@ -199,9 +196,8 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
     }
   }, [isAsesiRole]);
 
-  const [sessionUser, setSessionUser] = useState<User | null>(
-    () => getAuthenticatedUser() || currentUser || null
-  );
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
+  const [isConnectingAuth, setIsConnectingAuth] = useState(false);
   const [firestoreError, setFirestoreError] = useState<string>('');
   const [firestoreRecords, setFirestoreRecords] = useState<Record<string, AK03FeedbackData>>({});
   const [localTick, setLocalTick] = useState(0);
@@ -234,27 +230,21 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
   };
 
   useEffect(() => {
-    setSessionUser(getAuthenticatedUser() || currentUser || null);
-    const unsub = subscribeAuthSession((u) => {
-      const next = u || currentUser || null;
-      setSessionUser(next);
-      if (!next) {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setFirebaseUser(u);
+      if (!u) {
         setFirestoreRecords({});
       }
     });
     return () => unsub();
-  }, [currentUser]);
-
-  const activeSessionReady = isSheetsSessionActive() || Boolean(sessionUser);
-  const activeUid = sessionUser?.id || currentUser?.id || '';
-  const activeEmail = sessionUser?.email || currentUser?.email || sessionUser?.username || '';
+  }, []);
 
   useEffect(() => {
-    if (!activeSessionReady) return;
+    if (!firebaseUser) return;
     setFirestoreError('');
     const unsub = subscribeAK03Feedbacks(
-      activeUid,
-      activeEmail,
+      firebaseUser.uid,
+      firebaseUser.email,
       (list) => {
         const next: Record<string, AK03FeedbackData> = {};
         list.forEach((rec) => {
@@ -268,7 +258,19 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
       }
     );
     return () => unsub();
-  }, [activeSessionReady, activeUid, activeEmail]);
+  }, [firebaseUser]);
+
+  const handleConnectGoogle = async () => {
+    setIsConnectingAuth(true);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungkan akun Google.';
+      showAlert('error', 'Autentikasi Gagal', msg);
+    } finally {
+      setIsConnectingAuth(false);
+    }
+  };
 
   // Merge Firestore + Local records
   const allRecords = useMemo(() => {
@@ -429,8 +431,8 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
     return {
       id: activeDocId,
       asesiId: sanitizeSafeId(activeCandidate?.asesiId || 'ASI_DEFAULT', 'ASI_DEFAULT'),
-      asesiUid: activeUid || 'local-user',
-      asesiEmail: activeEmail || activeCandidate?.email || '',
+      asesiUid: firebaseUser?.uid || 'local-user',
+      asesiEmail: firebaseUser?.email || activeCandidate?.email || currentUser?.email || '',
       asesiName: activeCandidate?.nama || currentUser?.name || 'Asesi',
       asesorId: resolvedAsesor.asesorId,
       asesorUid: '',
@@ -528,9 +530,10 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
     const payload: AK03FeedbackData = {
       ...formState,
       asesiEmail:
-        activeEmail ||
+        firebaseUser?.email ||
         formState.asesiEmail ||
         activeCandidate?.email ||
+        currentUser?.email ||
         '',
       asesorId: resolvedAsesor.asesorId || formState.asesorId,
       asesorEmail: resolvedAsesor.asesorEmail || formState.asesorEmail,
@@ -543,10 +546,10 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
 
     setIsSaving(true);
     try {
-      if (activeSessionReady) {
+      if (firebaseUser) {
         const saved = await saveAK03FeedbackAsAsesi({
           data: payload,
-          authUid: activeUid,
+          authUid: firebaseUser.uid,
           existsInFirestore
         });
         saveLocalAk03(saved);
@@ -556,8 +559,8 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
           'success',
           submitFinal ? 'Umpan Balik Terkirim' : 'Draft Tersimpan',
           submitFinal
-            ? 'Formulir FR.AK.03 Umpan Balik Asesi berhasil dikirim ke Google Sheets dan siap ditindaklanjuti Asesor.'
-            : 'Draft umpan balik berhasil disimpan ke database Google Sheets.'
+            ? 'Formulir FR.AK.03 Umpan Balik Asesi berhasil dikirim ke database dan siap ditindaklanjuti Asesor.'
+            : 'Draft umpan balik berhasil disimpan ke database cloud.'
         );
       } else {
         saveLocalAk03(payload);
@@ -566,7 +569,7 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
         showAlert(
           'info',
           'Tersimpan di Penyimpanan Lokal',
-          'Sesi server belum aktif. Data disimpan lokal terlebih dahulu.'
+          'Akun Google belum dihubungkan. Data disimpan lokal terlebih dahulu; hubungkan akun Google untuk sinkronisasi ke database cloud.'
         );
       }
     } catch (err) {
@@ -625,7 +628,7 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
         cancelText: 'Batal',
         onConfirm: async () => {
           try {
-            if (activeSessionReady && existsInFirestore) {
+            if (firebaseUser && existsInFirestore) {
               await deleteAK03FeedbackFromFirestore(formState.id);
             }
             removeLocalAk03(formState.id);
@@ -704,8 +707,8 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
 
   const handleAcknowledgeAsesor = async () => {
     if (!selectedReviewRecord) return;
-    if (!activeSessionReady) {
-      showAlert('warning', 'Sesi Tidak Aktif', 'Silakan masuk kembali untuk menindaklanjuti umpan balik.');
+    if (!firebaseUser) {
+      showAlert('warning', 'Login Diperlukan', 'Hubungkan akun Google terlebih dahulu untuk menindaklanjuti umpan balik.');
       return;
     }
     if (!asesorNoteDraft.trim()) {
@@ -722,7 +725,7 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
           tandaTanganAsesor: asesorSigDraft,
           tanggalTanggapanAsesor: new Date().toISOString().slice(0, 10)
         },
-        authUid: activeUid
+        authUid: firebaseUser.uid
       });
       saveLocalAk03(updated);
       setLocalTick((t) => t + 1);
@@ -773,16 +776,23 @@ const AK03UmpanBalikContent: React.FC<AK03UmpanBalikFormProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {activeSessionReady ? (
+            {firebaseUser ? (
               <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
                 <Cloud className="w-4 h-4 text-emerald-600" />
-                <span>Google Sheets Terhubung ({activeEmail || 'Aktif'})</span>
+                <span>Terhubung: {firebaseUser.email}</span>
               </div>
             ) : (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold">
-                <CloudOff className="w-4 h-4 text-slate-400" />
-                <span>Mode Lokal</span>
-              </div>
+              <button
+                type="button"
+                onClick={handleConnectGoogle}
+                disabled={isConnectingAuth}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0D6EFD] hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-60"
+              >
+                <CloudOff className="w-4 h-4" />
+                <span>
+                  {isConnectingAuth ? 'Menghubungkan...' : 'Hubungkan Akun Google (Database)'}
+                </span>
+              </button>
             )}
           </div>
         </div>

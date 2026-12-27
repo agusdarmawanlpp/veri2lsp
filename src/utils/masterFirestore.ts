@@ -923,6 +923,32 @@ export const mapDocToSkema = (id: string, d: Record<string, unknown>): SkemaSert
     : []
 });
 
+export const subscribePublicSkemaCatalog = (
+  onData: (items: SkemaSertifikasi[], loadedFromServer: boolean) => void,
+  onError?: (err: Error) => void
+): (() => void) => {
+  const q = query(
+    collection(db, MASTER_COLLECTIONS.SKEMA),
+    where('status', '==', 'Aktif')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((s) =>
+        mapDocToSkema(s.id, s.data() as Record<string, unknown>)
+      );
+      onData(items, true);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, MASTER_COLLECTIONS.SKEMA);
+      } catch (e) {
+        if (onError && e instanceof Error) onError(e);
+      }
+    }
+  );
+};
+
 export const mapDocToMuk = (id: string, d: Record<string, unknown>): MasterMUK => ({
   id: String(d.id || id),
   skemaId: String(d.skemaId || ''),
@@ -1205,126 +1231,34 @@ export const savePublicStatsToFirestore = async (
   const ref = doc(db, MASTER_COLLECTIONS.SETTINGS, 'public_stats');
   try {
     const existing = await getDoc(ref);
-    const mutable = {
-      settingType: 'public_stats' as const,
-      isPublicConfig: true as const,
-      asesiCount: clampNum(stats.asesiCount, 0, 1000000, 0),
-      asesorCount: clampNum(stats.asesorCount, 0, 1000000, 0),
-      skemaCount: clampNum(stats.skemaCount, 0, 1000000, 0),
-      sertifikatCount: clampNum(stats.sertifikatCount, 0, 1000000, 0),
+    const base = {
+      id: 'public_stats',
+      settingType: 'public_stats',
+      isPublicConfig: true,
+      asesiCount: Math.round(clampNum(stats.asesiCount, 0, 1000000, 0)),
+      asesorCount: Math.round(clampNum(stats.asesorCount, 0, 1000000, 0)),
+      skemaCount: Math.round(clampNum(stats.skemaCount, 0, 1000000, 0)),
+      sertifikatCount: Math.round(clampNum(stats.sertifikatCount, 0, 1000000, 0)),
+      ownerUid: sanitizeSafeId(ownerUid, ownerUid),
       updatedAt: serverTimestamp()
     };
     if (existing.exists()) {
+      const { id: _id, ownerUid: _owner, ...mutable } = base;
       await updateDoc(ref, mutable);
     } else {
-      await setDoc(ref, {
-        id: 'public_stats',
-        ...mutable,
-        ownerUid: sanitizeSafeId(ownerUid, ownerUid),
-        createdAt: serverTimestamp()
-      });
+      await setDoc(ref, { ...base, createdAt: serverTimestamp() });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 };
 
-export const subscribePublicLandingSettings = (
-  onProfile: (profile: LspProfileConfig) => void,
-  onStats: (stats: PublicStatsConfig | null, loadedFromServer: boolean) => void,
-  onError?: (err: Error) => void
-): (() => void) => {
-  const q = query(
-    collection(db, MASTER_COLLECTIONS.SETTINGS),
-    where('isPublicConfig', '==', true),
-    where('settingType', 'in', ['lsp_profile', 'public_stats'])
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      let statsDoc: PublicStatsConfig | null = null;
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        if (d.id === 'lsp_profile' && data.settingType === 'lsp_profile') {
-          onProfile({
-            id: 'lsp_profile',
-            namaLembaga: String(data.namaLembaga || 'LSP P1 Universitas Indraprasta PGRI'),
-            noLisensiBnsp: String(data.noLisensiBnsp || 'LISP-1829-ID'),
-            alamatSekretariat:
-              typeof data.alamatSekretariat === 'string' &&
-              data.alamatSekretariat.trim() &&
-              data.alamatSekretariat.trim() !==
-                'Jl. Nangka No.58C, Tanjung Barat, Jagakarsa, Jakarta Selatan 12530'
-                ? data.alamatSekretariat
-                : 'Jl. Rangkapan Jaya, Kec. Pancoran Mas, Kota Depok, Jawa Barat 16435',
-            ketuaLspNama:
-              typeof data.ketuaLspNama === 'string' &&
-              data.ketuaLspNama.trim() &&
-              data.ketuaLspNama.trim() !== 'Ketua LSP P1 UNINDRA'
-                ? data.ketuaLspNama
-                : 'Dr. Anna Nurfarhana',
-            ketuaLspJabatan:
-              typeof data.ketuaLspJabatan === 'string' && data.ketuaLspJabatan.trim()
-                ? data.ketuaLspJabatan
-                : 'Ketua Lembaga Sertifikasi Profesi P1 Universitas Indraprasta PGRI',
-            ketuaLspSambutan:
-              typeof data.ketuaLspSambutan === 'string' && data.ketuaLspSambutan.trim()
-                ? data.ketuaLspSambutan
-                : 'LSP P1 Universitas Indraprasta PGRI berkomitmen menyelenggarakan asesmen kompetensi yang objektif, akuntabel, dan berstandar SKKNI/BNSP untuk memastikan setiap lulusan memiliki daya saing profesional di dunia usaha dan industri.'
-          });
-        }
-        if (d.id === 'public_stats' && data.settingType === 'public_stats') {
-          statsDoc = {
-            id: 'public_stats',
-            asesiCount: clampNum(data.asesiCount, 0, 1000000, 0),
-            asesorCount: clampNum(data.asesorCount, 0, 1000000, 0),
-            skemaCount: clampNum(data.skemaCount, 0, 1000000, 0),
-            sertifikatCount: clampNum(data.sertifikatCount, 0, 1000000, 0)
-          };
-        }
-      });
-      onStats(statsDoc, true);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, MASTER_COLLECTIONS.SETTINGS);
-      } catch (e) {
-        if (onError && e instanceof Error) onError(e);
-      }
-    }
-  );
-};
-
-export const subscribePublicSkemaCatalog = (
-  onData: (items: SkemaSertifikasi[], loadedFromServer: boolean) => void,
-  onError?: (err: Error) => void
-): (() => void) => {
-  const q = query(
-    collection(db, MASTER_COLLECTIONS.SKEMA),
-    where('status', '==', 'Aktif')
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items = snap.docs
-        .map((d) => mapDocToSkema(d.id, d.data() as Record<string, unknown>))
-        .sort((a, b) => (a.kodeSkema || a.id).localeCompare(b.kodeSkema || b.id));
-      onData(items, true);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, MASTER_COLLECTIONS.SKEMA);
-      } catch (e) {
-        if (onError && e instanceof Error) onError(e);
-      }
-    }
-  );
-};
-
 export const subscribeAppSettings = (
   onProfile: (profile: LspProfileConfig) => void,
   onPermissions: (perms: RoleMenuPermissions) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  onPublicStats?: (stats: PublicStatsConfig) => void,
+  onLoaded?: () => void
 ): (() => void) => {
   const q = query(
     collection(db, MASTER_COLLECTIONS.SETTINGS),
@@ -1366,7 +1300,17 @@ export const subscribeAppSettings = (
         if (d.id === 'role_permissions' && data.permissions) {
           onPermissions(data.permissions as RoleMenuPermissions);
         }
+        if (d.id === 'public_stats' && data.settingType === 'public_stats' && onPublicStats) {
+          onPublicStats({
+            id: 'public_stats',
+            asesiCount: Math.round(clampNum(data.asesiCount, 0, 1000000, 0)),
+            asesorCount: Math.round(clampNum(data.asesorCount, 0, 1000000, 0)),
+            skemaCount: Math.round(clampNum(data.skemaCount, 0, 1000000, 0)),
+            sertifikatCount: Math.round(clampNum(data.sertifikatCount, 0, 1000000, 0))
+          });
+        }
       });
+      onLoaded?.();
     },
     (error) => {
       try {

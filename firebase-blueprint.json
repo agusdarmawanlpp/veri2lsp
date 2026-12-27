@@ -585,7 +585,7 @@
     },
     "AppSetting": {
       "title": "AppSetting",
-      "description": "Konfigurasi profil LSP UNINDRA, ringkasan statistik publik non-PII, dan matriks hak akses menu per role.",
+      "description": "Konfigurasi profil LSP UNINDRA, matriks hak akses menu per role, dan ringkasan statistik publik non-PII.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "minLength": 1, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -599,10 +599,10 @@
         "ketuaLspSambutan": { "type": "string", "maxLength": 1200 },
         "permissions": { "type": "object" },
         "seededBy": { "type": "string", "maxLength": 128 },
-        "asesiCount": { "type": "number" },
-        "asesorCount": { "type": "number" },
-        "skemaCount": { "type": "number" },
-        "sertifikatCount": { "type": "number" },
+        "asesiCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "asesorCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "skemaCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "sertifikatCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
         "ownerUid": { "type": "string", "maxLength": 128, "minLength": 1, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -821,7 +821,7 @@
     },
     "/app_settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSetting" },
-      "description": "Pengaturan profil lembaga dan hak akses menu per role."
+      "description": "Pengaturan profil lembaga, hak akses menu per role, dan ringkasan statistik publik non-PII."
     },
     "/apl01_submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/APL01Submission" },

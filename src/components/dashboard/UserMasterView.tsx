@@ -11,19 +11,16 @@ import {
   FileSpreadsheet,
   FileText,
   KeyRound,
-  LogIn,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
-  ShieldCheck,
   Trash2,
   UserCheck,
   X
 } from 'lucide-react';
 import { Asesi, Asesor, Role, User } from '../../types';
-import { evaluateUserForAuthSync } from '../../utils/authProvisioning';
-import { getRoleIdByRole } from '../../utils/masterFirestore';
-import { adminResetUserPasswordViaSheetsApi, createRecord, isSheetsApiConfigured } from '../../utils/sheetsApiClient';
+import { DEFAULT_ASESI_PASSWORD, DEFAULT_ASESOR_PASSWORD } from '../../utils/asesiUserSync';
 import { ROLE_META } from '../../utils/roleMenuConfig';
 import { SweetAlert } from '../common/SweetAlert';
 
@@ -40,12 +37,6 @@ interface UserMasterViewProps {
   onSyncAsesorUsers: () => number;
   onNavigateToAsesi?: () => void;
   onNavigateToAsesor?: () => void;
-  onNavigateToAuthSync?: () => void;
-  currentUserId?: string;
-  onSimulateUser?: (user: User) => void;
-  simulatingUserId?: string | null;
-  recentGeneratedPasswords?: { id: string; username: string; temporaryPassword: string }[];
-  onDismissGeneratedPasswords?: () => void;
 }
 
 export const UserMasterView: React.FC<UserMasterViewProps> = ({
@@ -60,13 +51,7 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
   onSyncAsesiUsers,
   onSyncAsesorUsers,
   onNavigateToAsesi,
-  onNavigateToAsesor,
-  onNavigateToAuthSync,
-  currentUserId,
-  onSimulateUser,
-  simulatingUserId,
-  recentGeneratedPasswords = [],
-  onDismissGeneratedPasswords
+  onNavigateToAsesor
 }) => {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | Role>('ALL');
@@ -85,29 +70,20 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
     name: string;
     email: string;
     role: Role;
+    password: string;
     npmNidn: string;
     prodi: string;
     status: 'Aktif' | 'Nonaktif';
-    initialPassword: string;
   }>({
     username: '',
     name: '',
     email: '',
     role: 'asesi',
+    password: DEFAULT_ASESI_PASSWORD,
     npmNidn: '',
     prodi: '',
-    status: 'Aktif',
-    initialPassword: ''
+    status: 'Aktif'
   });
-
-  // Reset Password Modal & One-Time Temp Password Banner
-  const [resetModalUser, setResetModalUser] = useState<User | null>(null);
-  const [resetCustomPassword, setResetCustomPassword] = useState('');
-  const [resetMustChange, setResetMustChange] = useState(true);
-  const [resetSubmitting, setResetSubmitting] = useState(false);
-  const [localGeneratedPasswords, setLocalGeneratedPasswords] = useState<
-    { id: string; username: string; temporaryPassword: string }[]
-  >([]);
 
   // Alerts
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -129,19 +105,8 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
     const asesorUsers = userList.filter((u) => u.role === 'asesor').length;
     const autoAsesiUsers = userList.filter((u) => Boolean(u.asesiId)).length;
     const autoAsesorUsers = userList.filter((u) => Boolean(u.asesorId)).length;
-    const authRegistered = userList.filter(
-      (u) => evaluateUserForAuthSync(u).computedStatus === 'Terdaftar'
-    ).length;
     const staffUsers = total - asesiUsers - asesorUsers;
-    return {
-      total,
-      asesiUsers,
-      asesorUsers,
-      autoAsesiUsers,
-      autoAsesorUsers,
-      authRegistered,
-      staffUsers
-    };
+    return { total, asesiUsers, asesorUsers, autoAsesiUsers, autoAsesorUsers, staffUsers };
   }, [userList]);
 
   const filteredUsers = useMemo(() => {
@@ -157,7 +122,6 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
         u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         (u.npmNidn || '').toLowerCase().includes(q) ||
-        (u.firebaseUid || u.uid || '').toLowerCase().includes(q) ||
         u.role.toLowerCase().includes(q)
       );
     });
@@ -177,13 +141,20 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
       name: '',
       email: '',
       role: 'asesi',
+      password: DEFAULT_ASESI_PASSWORD,
       npmNidn: '',
       prodi: '',
-      status: 'Aktif',
-      initialPassword: ''
+      status: 'Aktif'
     });
     setModalOpen(true);
   };
+
+  const getDefaultPasswordByRole = (role: Role) =>
+    role === 'asesi'
+      ? DEFAULT_ASESI_PASSWORD
+      : role === 'asesor'
+        ? DEFAULT_ASESOR_PASSWORD
+        : 'password123';
 
   const handleOpenEdit = (u: User) => {
     setModalMode('edit');
@@ -191,12 +162,12 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
     setFormState({
       username: u.username,
       name: u.name,
-      email: u.authEmail || u.email || '',
+      email: u.email,
       role: u.role,
+      password: u.password || getDefaultPasswordByRole(u.role),
       npmNidn: u.npmNidn || '',
       prodi: u.prodi || '',
-      status: u.status || 'Aktif',
-      initialPassword: ''
+      status: u.status || 'Aktif'
     });
     setModalOpen(true);
   };
@@ -207,101 +178,40 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
     setFormState({
       username: u.username,
       name: u.name,
-      email: u.authEmail || u.email || '',
+      email: u.email,
       role: u.role,
+      password: u.password || getDefaultPasswordByRole(u.role),
       npmNidn: u.npmNidn || '',
       prodi: u.prodi || '',
-      status: u.status || 'Aktif',
-      initialPassword: ''
+      status: u.status || 'Aktif'
     });
     setModalOpen(true);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanUsername = formState.username.trim();
-    const cleanName = formState.name.trim();
-    const cleanEmail = formState.email.trim().toLowerCase();
-    const cleanInitialPass = formState.initialPassword.trim();
-    if (!cleanUsername || !cleanName) return;
-
-    if (modalMode === 'add' && cleanInitialPass && cleanInitialPass.length < 8) {
-      setAlertState({
-        open: true,
-        type: 'warning',
-        title: 'Kata Sandi Terlalu Pendek',
-        message: 'Jika mengisi kata sandi awal manual, minimal harus 8 karakter (atau kosongkan agar dibuat otomatis oleh server).'
-      });
-      return;
-    }
+    if (!cleanUsername || !formState.name.trim()) return;
 
     if (modalMode === 'add') {
       const newUser: User = {
         id: `USR-${Date.now()}`,
         username: cleanUsername,
-        name: cleanName,
-        nama: cleanName,
-        email: cleanEmail,
-        authEmail: cleanEmail || undefined,
+        name: formState.name.trim(),
+        email: formState.email.trim() || `${cleanUsername}@unindra.ac.id`,
         role: formState.role,
-        role_id: getRoleIdByRole(formState.role),
+        password: formState.password.trim() || getDefaultPasswordByRole(formState.role),
         npmNidn: formState.npmNidn.trim() || cleanUsername,
         prodi: formState.prodi.trim() || undefined,
         autoGenerated: false,
-        status: formState.status,
-        is_active: formState.status === 'Aktif',
-        mustChangePassword: cleanInitialPass ? false : true,
-        authSyncStatus: cleanEmail ? 'Terdaftar' : 'Belum Terdaftar'
+        status: formState.status
       };
-
-      if (isSheetsApiConfigured()) {
-        try {
-          const created = await createRecord<User>('users', {
-            ...newUser,
-            ...(cleanInitialPass ? { password: cleanInitialPass } : {})
-          });
-          const sanitizedRecord = created.record || newUser;
-          setUserList((prev) => [
-            sanitizedRecord,
-            ...prev.filter((u) => u.id !== sanitizedRecord.id)
-          ]);
-          if (created.temporaryPassword) {
-            setLocalGeneratedPasswords((prev) => [
-              {
-                id: sanitizedRecord.id,
-                username: sanitizedRecord.username,
-                temporaryPassword: created.temporaryPassword!
-              },
-              ...prev.filter((p) => p.id !== sanitizedRecord.id)
-            ]);
-          }
-          setAlertState({
-            open: true,
-            type: 'success',
-            title: 'User Baru Ditambahkan',
-            message: created.temporaryPassword
-              ? `Akun ${sanitizedRecord.username} berhasil dibuat. Kata sandi sementara: ${created.temporaryPassword}`
-              : `Akun ${sanitizedRecord.username} (${ROLE_META[sanitizedRecord.role]?.shortLabel}) berhasil ditambahkan dan siap dipakai login.`
-          });
-          setModalOpen(false);
-          return;
-        } catch (err) {
-          setAlertState({
-            open: true,
-            type: 'warning',
-            title: 'Gagal Menambahkan User',
-            message: err instanceof Error ? err.message : 'Gagal menyimpan user ke Google Sheets.'
-          });
-          return;
-        }
-      }
-
       setUserList((prev) => [newUser, ...prev]);
       setAlertState({
         open: true,
         type: 'success',
         title: 'User Baru Ditambahkan',
-        message: `Akun ${newUser.username} (${ROLE_META[newUser.role]?.shortLabel}) berhasil ditambahkan.`
+        message: `Akun ${newUser.username} (${ROLE_META[newUser.role]?.shortLabel}) berhasil ditambahkan ke Data User.`
       });
     } else if (modalMode === 'edit' && selectedUser) {
       const usernameChanged = cleanUsername !== selectedUser.username;
@@ -311,16 +221,13 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
             ? {
                 ...u,
                 username: cleanUsername,
-                name: cleanName,
-                nama: cleanName,
-                email: cleanEmail,
-                authEmail: cleanEmail || undefined,
+                name: formState.name.trim(),
+                email: formState.email.trim(),
                 role: formState.role,
-                role_id: getRoleIdByRole(formState.role),
+                password: formState.password.trim() || getDefaultPasswordByRole(formState.role),
                 npmNidn: formState.npmNidn.trim(),
                 prodi: formState.prodi.trim() || u.prodi,
                 status: formState.status,
-                is_active: formState.status === 'Aktif',
                 usernameCustomized:
                   u.autoGenerated && (u.usernameCustomized || usernameChanged)
               }
@@ -337,9 +244,22 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
     setModalOpen(false);
   };
 
+  const handleResetPasswordToDefault = (u: User) => {
+    const defaultPass = getDefaultPasswordByRole(u.role);
+    setUserList((prev) =>
+      prev.map((item) => (item.id === u.id ? { ...item, password: defaultPass } : item))
+    );
+    setAlertState({
+      open: true,
+      type: 'success',
+      title: 'Password Direset',
+      message: `Password akun "${u.username}" dikembalikan ke password default "${defaultPass}".`
+    });
+  };
+
   const handleCopyCredentials = (u: User) => {
-    const emailDisplay = (u.authEmail || u.email || '-').trim();
-    const text = `Username: ${u.username} | Email Auth: ${emailDisplay} | Role: ${u.role.toUpperCase()}`;
+    const pass = u.password || getDefaultPasswordByRole(u.role);
+    const text = `Username: ${u.username} | Password: ${pass} | Role: ${u.role.toUpperCase()}`;
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).catch(() => {});
     }
@@ -353,7 +273,7 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
       open: true,
       type: 'success',
       title: 'Sinkronisasi Akun ASESI Berhasil',
-      message: `Sebanyak ${count} akun user dengan peran ASESI aktif pada tabel users Google Sheets. Kata sandi sementara diterbitkan aman oleh Apps Script saat pembuatan akun baru.`
+      message: `Sebanyak ${count} akun user dengan peran ASESI (username NIK/NPM dan password default "${DEFAULT_ASESI_PASSWORD}") aktif pada menu Data User.`
     });
   };
 
@@ -363,66 +283,8 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
       open: true,
       type: 'success',
       title: 'Sinkronisasi Akun ASESOR Berhasil',
-      message: `Sebanyak ${count} akun user dengan peran ASESOR aktif pada tabel users Google Sheets. Kata sandi sementara diterbitkan aman oleh Apps Script saat pembuatan akun baru.`
+      message: `Sebanyak ${count} akun user dengan peran ASESOR (username Nomor Registrasi/Nama dan password default "${DEFAULT_ASESOR_PASSWORD}") aktif pada menu Data User.`
     });
-  };
-
-  const openResetPasswordModal = (u: User) => {
-    setResetModalUser(u);
-    setResetCustomPassword('');
-    setResetMustChange(true);
-  };
-
-  const handleConfirmResetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!resetModalUser) return;
-    const customPass = resetCustomPassword.trim();
-    if (customPass && customPass.length < 8) {
-      setAlertState({
-        open: true,
-        type: 'warning',
-        title: 'Kata Sandi Terlalu Pendek',
-        message: 'Jika mengisi sandi baru manual, minimal harus 8 karakter.'
-      });
-      return;
-    }
-
-    setResetSubmitting(true);
-    try {
-      const res = await adminResetUserPasswordViaSheetsApi({
-        userId: resetModalUser.id,
-        ...(customPass ? { newPassword: customPass } : {}),
-        mustChangePassword: resetMustChange
-      });
-      if (res.temporaryPassword) {
-        setLocalGeneratedPasswords((prev) => [
-          {
-            id: resetModalUser.id,
-            username: resetModalUser.username,
-            temporaryPassword: res.temporaryPassword!
-          },
-          ...prev.filter((p) => p.id !== resetModalUser.id)
-        ]);
-      }
-      setAlertState({
-        open: true,
-        type: 'success',
-        title: 'Kata Sandi Berhasil Diatur',
-        message: res.temporaryPassword
-          ? `Kata sandi sementara untuk ${resetModalUser.username}: ${res.temporaryPassword}`
-          : `Kata sandi baru untuk akun ${resetModalUser.username} berhasil disimpan & di-hash di Google Sheets.`
-      });
-      setResetModalUser(null);
-    } catch (err) {
-      setAlertState({
-        open: true,
-        type: 'warning',
-        title: 'Gagal Mengatur Kata Sandi',
-        message: err instanceof Error ? err.message : 'Pastikan Apps Script API terhubung.'
-      });
-    } finally {
-      setResetSubmitting(false);
-    }
   };
 
   const handleDeleteConfirm = () => {
@@ -433,7 +295,7 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
       open: true,
       type: 'success',
       title: 'Akun User Dihapus',
-      message: 'Data user telah dihapus dari Master User.'
+      message: 'Data user telah dihapus dari sistem.'
     });
   };
 
@@ -444,23 +306,17 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
   };
 
   const handleExportExcel = () => {
-    const rows = filteredUsers.map((u, idx) => {
-      const evalState = evaluateUserForAuthSync(u);
-      return {
-        No: idx + 1,
-        Username: u.username,
-        'Nama Lengkap': u.name,
-        Email: u.authEmail || u.email || '-',
-        Role: u.role === 'asesi' ? 'ASESI' : u.role === 'asesor' ? 'ASESOR' : u.role,
-        'Role ID': u.role_id || getRoleIdByRole(u.role),
-        'NIK / NPM / No. Reg': u.npmNidn || '-',
-        'ID Akun Users': evalState.boundUid || '-',
-        'Status Autentikasi': evalState.computedStatus === 'Terdaftar' ? 'Aktif' : evalState.computedStatus,
-        'Wajib Ganti Sandi': u.mustChangePassword ? 'Ya' : 'Tidak',
-        'Sumber Akun': getAccountSourceLabel(u),
-        Status: u.status || 'Aktif'
-      };
-    });
+    const rows = filteredUsers.map((u, idx) => ({
+      No: idx + 1,
+      Username: u.username,
+      'Nama Lengkap': u.name,
+      Email: u.email,
+      Role: u.role === 'asesi' ? 'ASESI' : u.role === 'asesor' ? 'ASESOR' : u.role,
+      'NIK / NPM / No. Reg': u.npmNidn || '-',
+      'Password Default': u.password || getDefaultPasswordByRole(u.role),
+      'Sumber Akun': getAccountSourceLabel(u),
+      Status: u.status || 'Aktif'
+    }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Data User');
@@ -473,26 +329,17 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
       <div className="bg-white p-6 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <p className="text-xs font-medium text-slate-500">
-            Manajemen Pengguna <span className="mx-1">/</span> Data User
+            Master Data <span className="mx-1">/</span> Data User
           </p>
           <h2 className="text-xl font-bold text-slate-900 tracking-tight">
             Master Data User System
           </h2>
           <p className="text-xs text-slate-600">
-            Pengelolaan akun Master User pada tabel <code className="font-mono">users</code> Google Sheets dengan verifikasi hash PBKDF2-HMAC-SHA256 di Apps Script.
+            Pengelolaan akun pengguna sistem beserta sinkronisasi otomatis akun ASESI dan ASESOR.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onNavigateToAuthSync && (
-            <button
-              type="button"
-              onClick={onNavigateToAuthSync}
-              className="px-3.5 py-2 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" /> Status Akun &amp; Log API
-            </button>
-          )}
           <button
             type="button"
             onClick={handleManualSyncAsesi}
@@ -531,61 +378,6 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
         </div>
       </div>
 
-      {/* One-time Generated Passwords Banner */}
-      {(recentGeneratedPasswords.length > 0 || localGeneratedPasswords.length > 0) && (
-        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs text-amber-950 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <p className="font-bold flex items-center gap-1.5">
-              <KeyRound className="w-4 h-4 text-amber-700" />
-              Kredensial Sementara Akun Baru / Reset (Ditampilkan Sekali)
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setLocalGeneratedPasswords([]);
-                onDismissGeneratedPasswords?.();
-              }}
-              className="text-amber-700 hover:text-amber-950 p-1 rounded"
-              title="Tutup info kredensial sementara"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <p className="text-[11px] text-amber-800">
-            Bagikan kata sandi sementara di bawah ke masing-masing pemilik akun agar dapat langsung masuk melalui halaman Login (atau gunakan tombol <strong>Simulasi Masuk</strong> di kolom Aksi).
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {[...localGeneratedPasswords, ...recentGeneratedPasswords].map((item) => (
-              <div
-                key={`${item.id}-${item.temporaryPassword}`}
-                className="bg-white border border-amber-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <p className="font-mono font-bold text-slate-900 truncate">{item.username}</p>
-                  <p className="font-mono text-[11px] text-emerald-700 truncate">
-                    Sandi: {item.temporaryPassword}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (navigator.clipboard?.writeText) {
-                      navigator.clipboard
-                        .writeText(`Username: ${item.username} | Password: ${item.temporaryPassword}`)
-                        .catch(() => {});
-                    }
-                  }}
-                  className="p-1.5 text-slate-500 hover:text-[#0D6EFD] rounded-lg border border-slate-200 shrink-0"
-                  title="Salin username & password sementara"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Auto Account Creation Status Grid (ASESI & ASESOR) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div
@@ -607,13 +399,17 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
             </div>
             <div className="space-y-1 text-xs">
               <p className="font-bold text-slate-900">
-                Sinkronisasi Akun User Otomatis (Peran: ASESI){' '}
+                Pembuatan Akun User Otomatis (Peran: ASESI){' '}
                 <span className={autoCreateAsesiUser ? 'text-emerald-700' : 'text-slate-500'}>
                   {autoCreateAsesiUser ? 'Aktif' : 'Nonaktif'}
                 </span>
               </p>
               <p className="text-slate-600 leading-relaxed">
-                Username <strong>NIK/NPM</strong> · sandi sementara diterbitkan acak oleh server Apps Script saat sinkronisasi.
+                Username <strong>NIK/NPM</strong> · password default{' '}
+                <code className="px-1.5 py-0.5 bg-white border border-purple-200 rounded font-mono font-bold text-purple-900">
+                  {DEFAULT_ASESI_PASSWORD}
+                </code>
+                .
               </p>
             </div>
           </div>
@@ -663,13 +459,17 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
             </div>
             <div className="space-y-1 text-xs">
               <p className="font-bold text-slate-900">
-                Sinkronisasi Akun User Otomatis (Peran: ASESOR){' '}
+                Pembuatan Akun User Otomatis (Peran: ASESOR){' '}
                 <span className={autoCreateAsesorUser ? 'text-emerald-700' : 'text-slate-500'}>
                   {autoCreateAsesorUser ? 'Aktif' : 'Nonaktif'}
                 </span>
               </p>
               <p className="text-slate-600 leading-relaxed">
-                Username <strong>No. MET / Registrasi</strong> · sandi sementara diterbitkan acak oleh server Apps Script.
+                Username <strong>Nomor Registrasi/Nama</strong> · password default{' '}
+                <code className="px-1.5 py-0.5 bg-white border border-emerald-200 rounded font-mono font-bold text-emerald-900">
+                  {DEFAULT_ASESOR_PASSWORD}
+                </code>
+                .
               </p>
             </div>
           </div>
@@ -725,13 +525,11 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
           </p>
         </div>
         <div className="p-4">
-          <p className="text-xs text-slate-500">Akun Siap Login API</p>
-          <p className="text-2xl font-bold text-emerald-700 tabular-nums mt-1">
-            {stats.authRegistered} / {stats.total}
+          <p className="text-xs text-slate-500">Password Default ASESI &amp; ASESOR</p>
+          <p className="text-2xl font-mono font-bold text-purple-800 mt-1">
+            {DEFAULT_ASESI_PASSWORD}
           </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Verifikasi PBKDF2 di Google Apps Script
-          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">NIK/NPM atau No. Reg/Nama</p>
         </div>
       </div>
 
@@ -748,7 +546,7 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
                   setSearch(e.target.value);
                   setCurrentPage(1);
                 }}
-                placeholder="Cari username NIK/NPM, nama, email, UID..."
+                placeholder="Cari username NIK/NPM, nama, atau email..."
                 className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-[#0D6EFD] focus:bg-white"
               />
             </div>
@@ -809,17 +607,17 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
                 <th className="py-3 px-4">Nama Lengkap</th>
                 <th className="py-3 px-4">Alamat Email</th>
                 <th className="py-3 px-4">Role / Peran</th>
-                <th className="py-3 px-4">Status Autentikasi</th>
+                <th className="py-3 px-4">Password</th>
                 <th className="py-3 px-4">Sumber Akun</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right w-48">Aksi</th>
+                <th className="py-3 px-4 text-right w-40">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs text-slate-800">
               {paginatedUsers.length > 0 ? (
                 paginatedUsers.map((u, idx) => {
+                  const pass = u.password || getDefaultPasswordByRole(u.role);
                   const isCopied = copiedId === u.id;
-                  const evalState = evaluateUserForAuthSync(u);
                   return (
                     <tr key={u.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3 px-4 text-center font-mono text-slate-500 tabular-nums">
@@ -836,11 +634,7 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
                           </p>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-slate-600 font-mono text-[11px]">
-                        {u.authEmail || u.email || (
-                          <span className="text-rose-600 italic">Belum diisi</span>
-                        )}
-                      </td>
+                      <td className="py-3 px-4 text-slate-600">{u.email}</td>
                       <td className="py-3 px-4 font-semibold uppercase text-[11px]">
                         <span
                           className={
@@ -858,26 +652,16 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
                               : ROLE_META[u.role]?.shortLabel || u.role}
                         </span>
                       </td>
-                      <td className="py-3 px-4 space-y-1">
+                      <td className="py-3 px-4">
                         <div className="inline-flex items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded font-semibold text-[11px] border ${
-                              evalState.computedStatus === 'Terdaftar'
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : evalState.computedStatus === 'Belum Terdaftar'
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : evalState.computedStatus === 'Nonaktif'
-                                    ? 'bg-slate-100 text-slate-600 border-slate-200'
-                                    : 'bg-rose-50 text-rose-700 border-rose-200'
-                            }`}
-                          >
-                            {evalState.computedStatus}
-                          </span>
+                          <code className="px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 font-mono font-bold text-[11px]">
+                            {pass}
+                          </code>
                           <button
                             type="button"
                             onClick={() => handleCopyCredentials(u)}
                             className="p-1 text-slate-400 hover:text-[#0D6EFD] rounded"
-                            title="Salin username & email login"
+                            title="Salin username & password"
                           >
                             {isCopied ? (
                               <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -886,11 +670,6 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
                             )}
                           </button>
                         </div>
-                        {u.mustChangePassword && (
-                          <span className="block text-[10px] font-semibold text-purple-700">
-                            Wajib Ganti Sandi Awal
-                          </span>
-                        )}
                       </td>
                       <td className="py-3 px-4 text-[11px] text-slate-600">
                         {u.asesiId ? (
@@ -917,35 +696,11 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
-                          {onSimulateUser &&
-                            u.id !== currentUserId &&
-                            u.status !== 'Nonaktif' &&
-                            u.isActive !== false &&
-                            u.is_active !== false && (
-                              <button
-                                type="button"
-                                disabled={Boolean(simulatingUserId)}
-                                onClick={() => onSimulateUser(u)}
-                                className="px-2 py-1 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg inline-flex items-center gap-1 disabled:opacity-50"
-                                title="Masuk simulasi ke dalam akun user ini"
-                              >
-                                <LogIn className="w-3 h-3" />
-                                <span>{simulatingUserId === u.id ? '...' : 'Masuk'}</span>
-                              </button>
-                            )}
-                          <button
-                            type="button"
-                            onClick={() => openResetPasswordModal(u)}
-                            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg"
-                            title="Atur / Reset Kata Sandi Akun"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                          </button>
                           <button
                             type="button"
                             onClick={() => handleOpenDetail(u)}
                             className="p-1.5 text-slate-500 hover:text-[#0D6EFD] hover:bg-blue-50 rounded-lg"
-                            title="Detail Akun User"
+                            title="Detail User"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
@@ -956,6 +711,14 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
                             title="Edit User"
                           >
                             <Edit className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResetPasswordToDefault(u)}
+                            className="p-1.5 text-slate-500 hover:text-purple-700 hover:bg-purple-50 rounded-lg"
+                            title={`Reset password ke ${getDefaultPasswordByRole(u.role)}`}
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
@@ -1031,296 +794,130 @@ export const UserMasterView: React.FC<UserMasterViewProps> = ({
               </button>
             </div>
 
-            {modalMode === 'detail' && selectedUser ? (
-              (() => {
-                const detailEval = evaluateUserForAuthSync(selectedUser);
-                const roleId = selectedUser.role_id || getRoleIdByRole(selectedUser.role);
-                return (
-                  <div className="space-y-3 text-xs">
-                    <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-lg border border-slate-200">
-                      <div>
-                        <p className="text-[11px] text-slate-500">Username (NIK / NPM / MET)</p>
-                        <p className="font-mono font-bold text-slate-900 mt-0.5">
-                          {selectedUser.username}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500">Role / Peran (Role ID)</p>
-                        <p className="font-bold text-slate-900 mt-0.5">
-                          {ROLE_META[selectedUser.role]?.label || selectedUser.role} (ID: {roleId})
-                        </p>
-                      </div>
-                      <div className="col-span-2">
-                        <p className="text-[11px] text-slate-500">Nama Lengkap</p>
-                        <p className="font-semibold text-slate-900 mt-0.5">
-                          {selectedUser.nama || selectedUser.name}
-                        </p>
-                      </div>
-                      <div className="col-span-2">
-                        <p className="text-[11px] text-slate-500">
-                          Alamat Email
-                        </p>
-                        <p className="font-mono text-slate-800 mt-0.5">
-                          {selectedUser.authEmail || selectedUser.email || '-'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500">NIK / NPM / NIDN</p>
-                        <p className="font-mono text-slate-800 mt-0.5">
-                          {selectedUser.npmNidn || '-'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500">Status Akun</p>
-                        <p className="font-bold text-slate-900 mt-0.5">
-                          {selectedUser.status || 'Aktif'} (is_active:{' '}
-                          {String(selectedUser.is_active !== false)})
-                        </p>
-                      </div>
-                      <div className="col-span-2">
-                        <p className="text-[11px] text-slate-500">ID Rekaman Users (Google Sheets)</p>
-                        <p className="font-mono text-slate-800 mt-0.5 break-all">
-                          {detailEval.boundUid || selectedUser.id}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500">Status Authentication</p>
-                        <p className="font-bold text-slate-900 mt-0.5">
-                          {detailEval.computedStatus === 'Terdaftar' ? 'Aktif' : detailEval.computedStatus}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] text-slate-500">Must Change Password</p>
-                        <p className="font-bold text-slate-900 mt-0.5">
-                          {selectedUser.mustChangePassword
-                            ? 'Ya (Wajib Ganti Sandi Awal)'
-                            : 'Tidak'}
-                        </p>
-                      </div>
-                      {detailEval.failureReason && (
-                        <div className="col-span-2 pt-1 border-t border-slate-200">
-                          <p className="text-[11px] text-rose-700 font-semibold">
-                            Catatan Sinkronisasi: {detailEval.failureReason}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="pt-2 flex justify-end gap-2">
-                      {onNavigateToAuthSync && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModalOpen(false);
-                            onNavigateToAuthSync();
-                          }}
-                          className="px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg"
-                        >
-                          Buka Sinkronisasi Auth
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setModalOpen(false)}
-                        className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
-                      >
-                        Tutup
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()
-            ) : (
-              <form onSubmit={(e) => void handleSave(e)} className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Username (NIK / NPM / MET)
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={formState.username}
-                      onChange={(e) => setFormState({ ...formState, username: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Role / Peran</label>
-                    <select
-                      disabled={Boolean(selectedUser?.autoGenerated)}
-                      value={formState.role}
-                      onChange={(e) =>
-                        setFormState((prev) => ({ ...prev, role: e.target.value as Role }))
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold disabled:bg-slate-100"
-                    >
-                      <option value="asesi">ASESI</option>
-                      <option value="admin">Admin</option>
-                      <option value="adminTUK">Admin TUK</option>
-                      <option value="asesor">Asesor</option>
-                      <option value="pimpinan">Pimpinan</option>
-                    </select>
-                  </div>
-                </div>
-
+            <form onSubmit={handleSave} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Nama Lengkap</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Username (NIK / NPM / ID)
+                  </label>
                   <input
                     type="text"
                     required
-                    value={formState.name}
-                    onChange={(e) => setFormState({ ...formState, name: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                    disabled={modalMode === 'detail'}
+                    value={formState.username}
+                    onChange={(e) => setFormState({ ...formState, username: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono disabled:bg-slate-100"
                   />
                 </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Alamat Email
-                    </label>
-                    <input
-                      type="email"
-                      value={formState.email}
-                      onChange={(e) => setFormState({ ...formState, email: e.target.value })}
-                      placeholder="contoh@unindra.ac.id / gmail.com"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">NIK / NPM / NIDN</label>
-                    <input
-                      type="text"
-                      value={formState.npmNidn}
-                      onChange={(e) => setFormState({ ...formState, npmNidn: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Status Akun</label>
-                    <select
-                      value={formState.status}
-                      onChange={(e) =>
-                        setFormState({
-                          ...formState,
-                          status: e.target.value as 'Aktif' | 'Nonaktif'
-                        })
-                      }
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold"
-                    >
-                      <option value="Aktif">Aktif</option>
-                      <option value="Nonaktif">Nonaktif</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      {modalMode === 'add' ? 'Kata Sandi Awal (Opsional)' : 'Keamanan Kredensial'}
-                    </label>
-                    {modalMode === 'add' ? (
-                      <input
-                        type="password"
-                        value={formState.initialPassword}
-                        onChange={(e) =>
-                          setFormState({ ...formState, initialPassword: e.target.value })
-                        }
-                        placeholder="Min. 8 karakter (kosong = otomatis)"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                      />
-                    ) : (
-                      <div className="px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-[11px] text-slate-600">
-                        Kata sandi di-hash aman di Google Apps Script API.
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Role / Peran</label>
+                  <select
+                    disabled={modalMode === 'detail' || Boolean(selectedUser?.autoGenerated)}
+                    value={formState.role}
+                    onChange={(e) => {
+                      const nextRole = e.target.value as Role;
+                      setFormState((prev) => ({
+                        ...prev,
+                        role: nextRole,
+                        password:
+                          modalMode === 'add'
+                            ? getDefaultPasswordByRole(nextRole)
+                            : prev.password
+                      }));
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold disabled:bg-slate-100"
                   >
-                    Tutup
-                  </button>
+                    <option value="asesi">ASESI</option>
+                    <option value="admin">Admin</option>
+                    <option value="adminTUK">Admin TUK</option>
+                    <option value="asesor">Asesor</option>
+                    <option value="pimpinan">Pimpinan</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nama Lengkap</label>
+                <input
+                  type="text"
+                  required
+                  disabled={modalMode === 'detail'}
+                  value={formState.name}
+                  onChange={(e) => setFormState({ ...formState, name: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg disabled:bg-slate-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Alamat Email</label>
+                  <input
+                    type="email"
+                    disabled={modalMode === 'detail'}
+                    value={formState.email}
+                    onChange={(e) => setFormState({ ...formState, email: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg disabled:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">NIK / NPM / NIDN</label>
+                  <input
+                    type="text"
+                    disabled={modalMode === 'detail'}
+                    value={formState.npmNidn}
+                    onChange={(e) => setFormState({ ...formState, npmNidn: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Password</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={modalMode === 'detail'}
+                    value={formState.password}
+                    onChange={(e) => setFormState({ ...formState, password: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono disabled:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Status Akun</label>
+                  <select
+                    disabled={modalMode === 'detail'}
+                    value={formState.status}
+                    onChange={(e) =>
+                      setFormState({
+                        ...formState,
+                        status: e.target.value as 'Aktif' | 'Nonaktif'
+                      })
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold disabled:bg-slate-100"
+                  >
+                    <option value="Aktif">Aktif</option>
+                    <option value="Nonaktif">Nonaktif</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Tutup
+                </button>
+                {modalMode !== 'detail' && (
                   <button
                     type="submit"
                     className="px-5 py-2 text-xs font-semibold text-white bg-[#0D6EFD] hover:bg-blue-700 rounded-lg"
                   >
                     Simpan Akun
                   </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Modal Atur / Reset Kata Sandi User */}
-      {resetModalUser && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">Atur / Reset Kata Sandi</h3>
-                <p className="text-[11px] text-slate-500">
-                  Akun: <strong className="font-mono text-slate-800">{resetModalUser.username}</strong> ({resetModalUser.name})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setResetModalUser(null)}
-                className="text-slate-400 hover:text-slate-600 p-1"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={(e) => void handleConfirmResetPassword(e)} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Kata Sandi Baru (Opsional)
-                </label>
-                <input
-                  type="password"
-                  value={resetCustomPassword}
-                  onChange={(e) => setResetCustomPassword(e.target.value)}
-                  placeholder="Kosongkan untuk generate sandi acak, atau isi min. 8 karakter"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Sandi langsung di-hash PBKDF2-HMAC-SHA256 di Google Apps Script dan tidak disimpan plaintext.
-                </p>
-              </div>
-
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={resetMustChange}
-                  onChange={(e) => setResetMustChange(e.target.checked)}
-                  className="rounded border-slate-300"
-                />
-                <span>Wajibkan pengguna mengganti sandi saat login berikutnya</span>
-              </label>
-
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setResetModalUser(null)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={resetSubmitting}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg"
-                >
-                  {resetSubmitting ? 'Menyimpan...' : 'Terapkan Kata Sandi'}
-                </button>
+                )}
               </div>
             </form>
           </div>

@@ -139,7 +139,7 @@ export const FRMAPA02Form: React.FC<FRMAPA02FormProps> = ({
   );
   const [alertOpen, setAlertOpen] = useState(false);
   const [alertMsg, setAlertMsg] = useState(
-    'Hasil ceklis pengujian observasi MUK (FR.MAPA.02) telah disimpan ke database Google Sheets.'
+    'Hasil ceklis pengujian observasi MUK (FR.MAPA.02) telah disimpan ke database Firestore.'
   );
   const [isSaving, setIsSaving] = useState(false);
 
@@ -189,7 +189,7 @@ export const FRMAPA02Form: React.FC<FRMAPA02FormProps> = ({
         await onSaveMapa02(payload);
       }
       setAlertMsg(
-        `Hasil ceklis pemetaan MUK (FR.MAPA.02) untuk ${payload.asesiName || payload.skemaName} telah disimpan ke Google Sheets.`
+        `Hasil ceklis pemetaan MUK (FR.MAPA.02) untuk ${payload.asesiName || payload.skemaName} telah disimpan ke Firestore.`
       );
       setAlertOpen(true);
     } finally {
@@ -200,7 +200,7 @@ export const FRMAPA02Form: React.FC<FRMAPA02FormProps> = ({
   const handleDelete = async () => {
     if (!existingSaved || !onDeleteMapa02) return;
     await onDeleteMapa02(existingSaved.id);
-    setAlertMsg('Rekaman FR.MAPA.02 berhasil dihapus dari Google Sheets.');
+    setAlertMsg('Rekaman FR.MAPA.02 berhasil dihapus dari Firestore.');
     setAlertOpen(true);
   };
 

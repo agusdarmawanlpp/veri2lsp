@@ -1,4 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
   Award,
@@ -25,6 +26,7 @@ import {
   X,
   XCircle
 } from 'lucide-react';
+import { auth, googleAuthProvider } from '../../firebase';
 import { INITIAL_ASESOR, INITIAL_SKEMA } from '../../data/mockData';
 import {
   AK01Data,
@@ -63,11 +65,6 @@ import {
   subscribeAk01Agreements,
   subscribeApl02Submissions
 } from '../../utils/workflowFirestore';
-import {
-  getAuthenticatedUser,
-  isSheetsSessionActive,
-  subscribeAuthSession
-} from '../../utils/sheetsApiClient';
 import { SignaturePad } from '../common/SignaturePad';
 import { AlertType, SweetAlert } from '../common/SweetAlert';
 
@@ -244,16 +241,13 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
     }
   }, [canAuthorDecision]);
 
-  const [sessionUser, setSessionUser] = useState<User | null>(() => getAuthenticatedUser());
-  const activeSessionReady = Boolean(sessionUser || isSheetsSessionActive());
-  const activeUid = sessionUser?.id || currentUser?.id || '';
-  const activeEmail = sessionUser?.email || currentUser?.email || '';
-
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
+  const [isConnectingAuth, setIsConnectingAuth] = useState(false);
   const [firestoreError, setFirestoreError] = useState<string>('');
   const [firestoreRecords, setFirestoreRecords] = useState<Record<string, AK02DecisionData>>({});
   const [localTick, setLocalTick] = useState(0);
 
-  // Live evidence states from Google Sheets modules
+  // Live evidence states from Firestore modules
   const [liveApl02Records, setLiveApl02Records] = useState<APL02SubmissionData[]>([]);
   const [liveAk01Records, setLiveAk01Records] = useState<AK01Data[]>([]);
   const [ia01Records, setIa01Records] = useState<IA01ObservationData[]>([]);
@@ -291,8 +285,8 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
   };
 
   useEffect(() => {
-    const unsub = subscribeAuthSession((u) => {
-      setSessionUser(u);
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setFirebaseUser(u);
       if (!u) {
         setFirestoreRecords({});
         setIa01Records([]);
@@ -306,12 +300,12 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!activeSessionReady) return;
+    if (!firebaseUser) return;
     setFirestoreError('');
     const unsubs = [
       subscribeAK02Decisions(
-        activeUid,
-        activeEmail,
+        firebaseUser.uid,
+        firebaseUser.email,
         (list) => {
           const next: Record<string, AK02DecisionData> = {};
           list.forEach((rec) => {
@@ -322,18 +316,30 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
         },
         (err) => setFirestoreError(err.message)
       ),
-      subscribeApl02Submissions(activeUid, activeEmail, setLiveApl02Records),
-      subscribeAk01Agreements(activeUid, activeEmail, setLiveAk01Records),
-      subscribeIA01Observations(activeUid, activeEmail, setIa01Records),
-      subscribeIA02Tasks(activeUid, activeEmail, setIa02Records),
-      subscribeIA03Assessments(activeUid, activeEmail, setIa03Records),
-      subscribeIA05Attempts(activeUid, activeEmail, setIa05Attempts),
-      subscribeAK03Feedbacks(activeUid, activeEmail, setAk03Records)
+      subscribeApl02Submissions(firebaseUser.uid, firebaseUser.email, setLiveApl02Records),
+      subscribeAk01Agreements(firebaseUser.uid, firebaseUser.email, setLiveAk01Records),
+      subscribeIA01Observations(firebaseUser.uid, firebaseUser.email, setIa01Records),
+      subscribeIA02Tasks(firebaseUser.uid, firebaseUser.email, setIa02Records),
+      subscribeIA03Assessments(firebaseUser.uid, firebaseUser.email, setIa03Records),
+      subscribeIA05Attempts(firebaseUser.uid, firebaseUser.email, setIa05Attempts),
+      subscribeAK03Feedbacks(firebaseUser.uid, firebaseUser.email, setAk03Records)
     ];
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [activeSessionReady, activeUid, activeEmail]);
+  }, [firebaseUser]);
+
+  const handleConnectGoogle = async () => {
+    setIsConnectingAuth(true);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungkan akun Google.';
+      showAlert('error', 'Autentikasi Gagal', msg);
+    } finally {
+      setIsConnectingAuth(false);
+    }
+  };
 
   // Merge Firestore + Local records
   const allRecords = useMemo(() => {
@@ -560,7 +566,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
       setAsesorEmailInput(
         (isAsesorRole ? currentUser?.email : '') ||
           matchedAsesorMeta?.email ||
-          activeEmail ||
+          firebaseUser?.email ||
           ''
       );
       setAsesorNoRegInput(
@@ -576,7 +582,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
     matchedAsesorMeta,
     isAsesorRole,
     currentUser,
-    activeEmail
+    firebaseUser
   ]);
 
   const isLockedByAsesiReceipt =
@@ -624,7 +630,8 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
     const effectiveAsesorEmail =
       asesorEmailInput.trim() ||
       matchedAsesorMeta?.email ||
-      activeEmail ||
+      currentUser?.email ||
+      firebaseUser?.email ||
       '';
     return {
       id: activeDocId,
@@ -633,7 +640,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
       asesiEmail: activeCandidate?.email || existingRecord?.asesiEmail || '',
       asesiName: activeCandidate?.nama || existingRecord?.asesiName || 'Asesi',
       asesorId: matchedAsesorMeta?.id || currentUser?.asesorId || '',
-      asesorUid: existingRecord?.asesorUid || activeUid || 'ASR_LOCAL',
+      asesorUid: existingRecord?.asesorUid || firebaseUser?.uid || currentUser?.id || 'ASR_LOCAL',
       asesorEmail: effectiveAsesorEmail,
       asesorName: effectiveAsesorName,
       asesorNoReg: asesorNoRegInput.trim() || matchedAsesorMeta?.noReg || '',
@@ -721,11 +728,11 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
     setIsSaving(true);
     try {
       let saved = payload;
-      if (activeSessionReady && activeUid) {
+      if (firebaseUser) {
         const existsInFs = Boolean(firestoreRecords[payload.id]);
         saved = await saveAK02DecisionAsAsesor({
           data: payload,
-          authUid: activeUid,
+          authUid: firebaseUser.uid,
           existsInFirestore: existsInFs
         });
       }
@@ -751,10 +758,10 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
     } catch (err) {
       saveLocalAk02(payload);
       setLocalTick((t) => t + 1);
-      const msg = err instanceof Error ? err.message : 'Gagal menyimpan ke Google Sheets.';
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan ke Firestore.';
       showAlert(
         'warning',
-        'Tersimpan Lokal (Sinkronisasi Google Sheets Tertunda)',
+        'Tersimpan Lokal (Sinkronisasi Cloud Tertunda)',
         `Data disimpan ke penyimpanan lokal browser. Detail: ${msg}`
       );
     } finally {
@@ -783,17 +790,17 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
 
   const roleScopedRecords = useMemo(() => {
     if (isAsesiRole) {
-      const userEmail = activeEmail.toLowerCase();
+      const userEmail = (currentUser?.email || firebaseUser?.email || '').toLowerCase();
       return allRecords.filter((rec) => {
         if (rec.status === 'Draft') return false;
         const matchId = currentUser?.asesiId && rec.asesiId === currentUser.asesiId;
         const matchEmail = userEmail && rec.asesiEmail.toLowerCase() === userEmail;
-        const matchUid = activeUid && rec.asesiUid === activeUid;
+        const matchUid = firebaseUser?.uid && rec.asesiUid === firebaseUser.uid;
         return Boolean(matchId || matchEmail || matchUid);
       });
     }
     return allRecords;
-  }, [allRecords, isAsesiRole, currentUser, activeEmail, activeUid]);
+  }, [allRecords, isAsesiRole, currentUser, firebaseUser]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -845,7 +852,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
     const today = new Date().toISOString().slice(0, 10);
     const updatedLocal: AK02DecisionData = {
       ...detailModalRecord,
-      asesiUid: activeUid || detailModalRecord.asesiUid || 'ASI_LOCAL',
+      asesiUid: firebaseUser?.uid || detailModalRecord.asesiUid || currentUser?.id || 'ASI_LOCAL',
       umpanBalikAsesi: asesiAckFeedback.trim(),
       pernyataanAsesiDiterima: true,
       tandaTanganAsesi: asesiAckSig,
@@ -857,10 +864,10 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
     setIsSaving(true);
     try {
       let saved = updatedLocal;
-      if (activeSessionReady && activeUid && firestoreRecords[detailModalRecord.id]) {
+      if (firebaseUser && firestoreRecords[detailModalRecord.id]) {
         saved = await acknowledgeAK02DecisionAsAsesi({
           data: updatedLocal,
-          authUid: activeUid
+          authUid: firebaseUser.uid
         });
       }
       saveLocalAk02(saved);
@@ -875,7 +882,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
       saveLocalAk02(updatedLocal);
       setLocalTick((t) => t + 1);
       setDetailModalRecord(updatedLocal);
-      const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan ke Google Sheets.';
+      const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan ke Firestore.';
       showAlert(
         'warning',
         'Tersimpan Lokal',
@@ -905,7 +912,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
         cancelText: 'Batal',
         onConfirm: async () => {
           try {
-            if (activeSessionReady && firestoreRecords[rec.id]) {
+            if (firebaseUser && firestoreRecords[rec.id]) {
               await deleteAK02DecisionFromFirestore(rec.id);
             }
             removeLocalAk02(rec.id);
@@ -913,7 +920,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
             if (detailModalRecord?.id === rec.id) setDetailModalRecord(null);
             showAlert('success', 'Terhapus', 'Rekaman keputusan berhasil dihapus.');
           } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Gagal menghapus dari Google Sheets.';
+            const msg = err instanceof Error ? err.message : 'Gagal menghapus dari Firestore.';
             showAlert('error', 'Gagal Menghapus', msg);
           }
         }
@@ -1000,14 +1007,20 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
             <span className="text-[11px] font-extrabold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-lg border border-indigo-200">
               FR.AK.02 • KEPUTUSAN ASESMEN (K / BK)
             </span>
-            {activeSessionReady ? (
+            {firebaseUser ? (
               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200">
-                <Cloud className="w-3.5 h-3.5" /> Google Sheets Aktif ({activeEmail || activeUid})
+                <Cloud className="w-3.5 h-3.5" /> Cloud Sync Aktif ({firebaseUser.email})
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-lg border border-amber-200">
-                <CloudOff className="w-3.5 h-3.5" /> Mode Lokal • Login untuk Sinkronisasi Google Sheets
-              </span>
+              <button
+                type="button"
+                onClick={handleConnectGoogle}
+                disabled={isConnectingAuth}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 px-2.5 py-0.5 rounded-lg border border-amber-200 transition-colors"
+              >
+                <CloudOff className="w-3.5 h-3.5" />{' '}
+                {isConnectingAuth ? 'Menghubungkan...' : 'Mode Lokal • Hubungkan Google Sync'}
+              </button>
             )}
           </div>
           <h2 className="text-xl font-extrabold text-gray-900">
@@ -1065,7 +1078,7 @@ const AK02KeputusanContent: React.FC<AK02KeputusanFormProps> = ({
         <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-3 text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
           <span>
-            Sinkronisasi Google Sheets mengalami kendala izin/koneksi ({firestoreError}). Perubahan
+            Sinkronisasi Firestore mengalami kendala izin/koneksi ({firestoreError}). Perubahan
             tetap aman tersimpan lokal.
           </span>
         </div>

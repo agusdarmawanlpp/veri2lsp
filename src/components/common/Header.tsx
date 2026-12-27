@@ -61,15 +61,6 @@ export const Header: React.FC<HeaderProps> = ({ onNavigate, onOpenLogin }) => {
             </span>
           </div>
           <div className="flex items-center gap-4">
-            <button
-              type="button"
-              onClick={() => onNavigate('manual-book')}
-              className="hover:text-blue-300 transition-colors flex items-center gap-1 font-semibold text-blue-300"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              Manual Book (PDF)
-            </button>
-            <span className="text-gray-600">|</span>
             <a
               href="#verify-cert"
               onClick={(e) => {
@@ -81,8 +72,8 @@ export const Header: React.FC<HeaderProps> = ({ onNavigate, onOpenLogin }) => {
               <CheckCircle className="w-3.5 h-3.5" />
               Verifikasi Sertifikat Online
             </a>
-            <span className="text-gray-600 hidden sm:inline">|</span>
-            <span className="text-gray-300 hidden sm:inline">Call Center: (021) 7818718</span>
+            <span className="text-gray-600">|</span>
+            <span className="text-gray-300">Call Center: (021) 7818718</span>
           </div>
         </div>
       </div>

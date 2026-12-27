@@ -121,7 +121,6 @@ import {
   subscribeCatalogCollection,
   subscribePiiMasterCollection,
   subscribePublicAsesorDirectory,
-  subscribePublicLandingSettings,
   subscribePublicSkemaCatalog,
   syncAllPublicAsesorDirectory,
   syncAllUserEmailIndexes,
@@ -194,17 +193,22 @@ export default function App() {
 
   // Master & Workflow Firestore-synced state
   const [skemaList, setSkemaList] = useState<SkemaSertifikasi[]>([]);
-  const [publicSkemaList, setPublicSkemaList] = useState<SkemaSertifikasi[]>([]);
-  const [publicSkemaLoaded, setPublicSkemaLoaded] = useState<boolean>(false);
   const [masterMukList, setMasterMukList] = useState<MasterMUK[]>([]);
   const [tukList, setTukList] = useState<TUK[]>([]);
   const [asesiList, setAsesiList] = useState<Asesi[]>([]);
   const [asesorList, setAsesorList] = useState<Asesor[]>([]);
   const [publicAsesorList, setPublicAsesorList] = useState<Asesor[]>([]);
   const [publicAsesorLoaded, setPublicAsesorLoaded] = useState<boolean>(false);
+  const [publicSkemaList, setPublicSkemaList] = useState<SkemaSertifikasi[]>([]);
+  const [publicSkemaLoaded, setPublicSkemaLoaded] = useState<boolean>(false);
   const [publicStats, setPublicStats] = useState<PublicStatsConfig | null>(null);
-  const [publicStatsLoaded, setPublicStatsLoaded] = useState<boolean>(false);
-  const [adminSyncVersion, setAdminSyncVersion] = useState<number>(0);
+  const [publicSettingsLoaded, setPublicSettingsLoaded] = useState<boolean>(false);
+  const [adminLoadedCollections, setAdminLoadedCollections] = useState<{
+    skema: boolean;
+    asesor: boolean;
+    asesi: boolean;
+    sertifikat: boolean;
+  }>({ skema: false, asesor: false, asesi: false, sertifikat: false });
   const [userList, setUserList] = useState<User[]>([]);
   const [jadwalList, setJadwalList] = useState<JadwalUji[]>([]);
   const [sertifikatList, setSertifikatList] = useState<SertifikatData[]>([]);
@@ -247,13 +251,7 @@ export default function App() {
   const mapa01Ref = useRef<MAPA01Data[]>([]);
   const mapa02Ref = useRef<MAPA02Data[]>([]);
   const rolePermissionsRef = useRef<RoleMenuPermissions>(DEFAULT_ROLE_PERMISSIONS);
-  const adminSnapshotsLoadedRef = useRef({
-    skema: false,
-    asesor: false,
-    asesi: false,
-    sertifikat: false
-  });
-  const lastSyncedStatsKeyRef = useRef<string>('');
+  const lastSyncedPublicStatsRef = useRef<string>('');
 
   const showToast = (type: AlertType, title: string, message: string) => {
     setToastState({ isOpen: true, type, title, message });
@@ -390,54 +388,51 @@ export default function App() {
     return () => unsubAuth();
   }, []);
 
-  // ---------------- PUBLIC LANDING & CATALOG FIRESTORE SUBSCRIPTIONS ----------------
+  // ---------------- PUBLIC NON-PII FIRESTORE SUBSCRIPTIONS ----------------
   useEffect(() => {
-    const unsubs = [
-      subscribePublicAsesorDirectory(
-        (items, loaded) => {
-          setPublicAsesorList(items);
-          setPublicAsesorLoaded(loaded);
-        },
-        (err) => {
-          console.error('Firestore subscription error [public_asesor_directory]:', err.message);
-        }
-      ),
-      subscribePublicLandingSettings(
-        (profile) => setLspProfile(profile),
-        (stats, loaded) => {
-          setPublicStats(stats);
-          setPublicStatsLoaded(loaded);
-        },
-        (err) => {
-          console.error('Firestore subscription error [public_settings]:', err.message);
-        }
-      ),
-      subscribePublicSkemaCatalog(
-        (items, loaded) => {
-          const normalized = normalizeSkemaHierarchy(items);
-          setPublicSkemaList(normalized);
-          setPublicSkemaLoaded(loaded);
-        },
-        (err) => {
-          console.error('Firestore subscription error [public_skema]:', err.message);
-        }
-      )
-    ];
+    const unsubAsesor = subscribePublicAsesorDirectory(
+      (items, loaded) => {
+        setPublicAsesorList(items);
+        setPublicAsesorLoaded(loaded);
+      },
+      (err) => {
+        console.error('Firestore subscription error [public_asesor_directory]:', err.message);
+      }
+    );
+    const unsubSkema = subscribePublicSkemaCatalog(
+      (items, loaded) => {
+        setPublicSkemaList(normalizeSkemaHierarchy(items));
+        setPublicSkemaLoaded(loaded);
+      },
+      (err) => {
+        console.error('Firestore subscription error [public_master_skema]:', err.message);
+      }
+    );
+    const unsubSettings = subscribeAppSettings(
+      (profile) => setLspProfile(profile),
+      (perms) => {
+        rolePermissionsRef.current = perms;
+        setRolePermissions(perms);
+      },
+      (err) => {
+        console.error('Firestore subscription error [app_settings]:', err.message);
+      },
+      (stats) => setPublicStats(stats),
+      () => setPublicSettingsLoaded(true)
+    );
     return () => {
-      unsubs.forEach((u) => u());
+      unsubAsesor();
+      unsubSkema();
+      unsubSettings();
     };
   }, []);
 
   // ---------------- LIVE FIRESTORE SUBSCRIPTIONS & ADMIN BOOTSTRAP ----------------
   useEffect(() => {
+    setAdminLoadedCollections({ skema: false, asesor: false, asesi: false, sertifikat: false });
+    lastSyncedPublicStatsRef.current = '';
+
     if (!firebaseUser || !firebaseUser.emailVerified) {
-      adminSnapshotsLoadedRef.current = {
-        skema: false,
-        asesor: false,
-        asesi: false,
-        sertifikat: false
-      };
-      lastSyncedStatsKeyRef.current = '';
       skemaRef.current = [];
       mukRef.current = [];
       tukRef.current = [];
@@ -516,9 +511,8 @@ export default function App() {
           const normalized = normalizeSkemaHierarchy(items);
           skemaRef.current = normalized;
           setSkemaList(normalized);
-          if (!adminSnapshotsLoadedRef.current.skema) {
-            adminSnapshotsLoadedRef.current.skema = true;
-            setAdminSyncVersion((v) => v + 1);
+          if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+            setAdminLoadedCollections((prev) => (prev.skema ? prev : { ...prev, skema: true }));
           }
         },
         onSubError(MASTER_COLLECTIONS.SKEMA)
@@ -565,11 +559,8 @@ export default function App() {
           const sorted = [...items].sort((a, b) => (a.no ?? 999999) - (b.no ?? 999999));
           asesorRef.current = sorted;
           setAsesorList(sorted);
-          if (!adminSnapshotsLoadedRef.current.asesor) {
-            adminSnapshotsLoadedRef.current.asesor = true;
-            setAdminSyncVersion((v) => v + 1);
-          }
           if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+            setAdminLoadedCollections((prev) => (prev.asesor ? prev : { ...prev, asesor: true }));
             void syncAllPublicAsesorDirectory(sorted, uid);
           }
         },
@@ -584,9 +575,8 @@ export default function App() {
         (items) => {
           asesiRef.current = items;
           setAsesiList(items);
-          if (!adminSnapshotsLoadedRef.current.asesi) {
-            adminSnapshotsLoadedRef.current.asesi = true;
-            setAdminSyncVersion((v) => v + 1);
+          if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+            setAdminLoadedCollections((prev) => (prev.asesi ? prev : { ...prev, asesi: true }));
           }
         },
         onSubError(MASTER_COLLECTIONS.ASESI),
@@ -615,21 +605,14 @@ export default function App() {
         (items) => {
           sertifikatRef.current = items;
           setSertifikatList(items);
-          if (!adminSnapshotsLoadedRef.current.sertifikat) {
-            adminSnapshotsLoadedRef.current.sertifikat = true;
-            setAdminSyncVersion((v) => v + 1);
+          if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+            setAdminLoadedCollections((prev) =>
+              prev.sertifikat ? prev : { ...prev, sertifikat: true }
+            );
           }
         },
         onSubError(MASTER_COLLECTIONS.SERTIFIKAT),
         ['asesiEmail']
-      ),
-      subscribeAppSettings(
-        (profile) => setLspProfile(profile),
-        (perms) => {
-          rolePermissionsRef.current = perms;
-          setRolePermissions(perms);
-        },
-        onSubError(MASTER_COLLECTIONS.SETTINGS)
       ),
       subscribeApl01Submissions(
         uid,
@@ -695,51 +678,58 @@ export default function App() {
     };
   }, [firebaseUser]);
 
-  // Keep non-PII public_stats document in Firestore synced with authoritative Admin counts
+  // Sync non-PII aggregate database counts to /app_settings/public_stats when Admin snapshots change
   useEffect(() => {
     if (
-      !firebaseUser?.emailVerified ||
+      !firebaseUser ||
+      !firebaseUser.emailVerified ||
       firebaseUser.email !== BOOTSTRAPPED_ADMIN_EMAIL ||
-      !publicStatsLoaded
+      !publicSettingsLoaded ||
+      !adminLoadedCollections.skema ||
+      !adminLoadedCollections.asesor ||
+      !adminLoadedCollections.asesi ||
+      !adminLoadedCollections.sertifikat
     ) {
       return;
     }
-    const loaded = adminSnapshotsLoadedRef.current;
-    if (!loaded.skema || !loaded.asesor || !loaded.asesi || !loaded.sertifikat) {
-      return;
-    }
-    const desired = {
+
+    const nextStats = {
       asesiCount: asesiList.length,
       asesorCount: asesorList.length,
       skemaCount: skemaList.filter((s) => s.status === 'Aktif').length,
       sertifikatCount: sertifikatList.filter((s) => s.status !== 'Dicabut').length
     };
-    const desiredKey = JSON.stringify(desired);
-    const currentKey = publicStats
-      ? JSON.stringify({
-          asesiCount: publicStats.asesiCount,
-          asesorCount: publicStats.asesorCount,
-          skemaCount: publicStats.skemaCount,
-          sertifikatCount: publicStats.sertifikatCount
-        })
-      : '';
-    if (desiredKey === currentKey || desiredKey === lastSyncedStatsKeyRef.current) {
+    const nextSig = `${nextStats.asesiCount}:${nextStats.asesorCount}:${nextStats.skemaCount}:${nextStats.sertifikatCount}`;
+
+    if (
+      publicStats &&
+      publicStats.asesiCount === nextStats.asesiCount &&
+      publicStats.asesorCount === nextStats.asesorCount &&
+      publicStats.skemaCount === nextStats.skemaCount &&
+      publicStats.sertifikatCount === nextStats.sertifikatCount
+    ) {
+      lastSyncedPublicStatsRef.current = nextSig;
       return;
     }
-    lastSyncedStatsKeyRef.current = desiredKey;
-    void savePublicStatsToFirestore(desired, firebaseUser.uid).catch((err) => {
-      lastSyncedStatsKeyRef.current = '';
-      console.error('Public stats sync warning:', err);
+
+    if (lastSyncedPublicStatsRef.current === nextSig) {
+      return;
+    }
+    lastSyncedPublicStatsRef.current = nextSig;
+
+    void savePublicStatsToFirestore(nextStats, firebaseUser.uid).catch((err) => {
+      lastSyncedPublicStatsRef.current = '';
+      console.error('Failed to sync public_stats:', err);
     });
   }, [
     firebaseUser,
+    publicSettingsLoaded,
+    adminLoadedCollections,
     asesiList,
     asesorList,
     skemaList,
     sertifikatList,
-    publicStats,
-    publicStatsLoaded,
-    adminSyncVersion
+    publicStats
   ]);
 
   // Enrich linked entity IDs (asesiId / asesorId) on currentUser when directory loads
@@ -2303,17 +2293,17 @@ export default function App() {
             }}
             onSelectSkemaDaftar={handleSelectSkemaDaftar}
             skemaList={
-              firebaseUser?.emailVerified && adminSnapshotsLoadedRef.current.skema
-                ? skemaList.filter((s) => s.status === 'Aktif')
+              firebaseUser?.emailVerified
+                ? skemaList.length > 0 || adminLoadedCollections.skema
+                  ? skemaList
+                  : publicSkemaList
                 : publicSkemaLoaded
                   ? publicSkemaList
                   : INITIAL_SKEMA
             }
             jadwalList={firebaseUser?.emailVerified ? jadwalList : INITIAL_JADWAL}
             asesorList={
-              firebaseUser?.emailVerified &&
-              firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
-              adminSnapshotsLoadedRef.current.asesor
+              firebaseUser?.emailVerified && firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL
                 ? asesorList
                 : publicAsesorLoaded && publicAsesorList.length > 0
                   ? publicAsesorList
@@ -2324,46 +2314,33 @@ export default function App() {
             asesiCount={
               firebaseUser?.emailVerified &&
               firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
-              adminSnapshotsLoadedRef.current.asesi
+              adminLoadedCollections.asesi
                 ? asesiList.length
-                : publicStatsLoaded && publicStats
-                  ? publicStats.asesiCount
-                  : firebaseUser?.emailVerified && asesiList.length > 0
-                    ? asesiList.length
-                    : 0
+                : publicStats?.asesiCount
             }
             asesorCount={
               firebaseUser?.emailVerified &&
               firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
-              adminSnapshotsLoadedRef.current.asesor
+              adminLoadedCollections.asesor
                 ? asesorList.length
-                : publicAsesorLoaded && publicAsesorList.length > 0
-                  ? publicAsesorList.length
-                  : publicStatsLoaded && publicStats
-                    ? publicStats.asesorCount
-                    : firebaseUser?.emailVerified && asesorList.length > 0
-                      ? asesorList.length
-                      : INITIAL_ASESOR.length
+                : publicStats?.asesorCount ??
+                  (publicAsesorLoaded ? publicAsesorList.length : undefined)
             }
             skemaCount={
-              firebaseUser?.emailVerified && adminSnapshotsLoadedRef.current.skema
+              firebaseUser?.emailVerified &&
+              firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+              adminLoadedCollections.skema
                 ? skemaList.filter((s) => s.status === 'Aktif').length
                 : publicSkemaLoaded
                   ? publicSkemaList.length
-                  : publicStatsLoaded && publicStats
-                    ? publicStats.skemaCount
-                    : INITIAL_SKEMA.length
+                  : publicStats?.skemaCount
             }
             sertifikatCount={
               firebaseUser?.emailVerified &&
               firebaseUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
-              adminSnapshotsLoadedRef.current.sertifikat
+              adminLoadedCollections.sertifikat
                 ? sertifikatList.filter((s) => s.status !== 'Dicabut').length
-                : publicStatsLoaded && publicStats
-                  ? publicStats.sertifikatCount
-                  : firebaseUser?.emailVerified
-                    ? sertifikatList.filter((s) => s.status !== 'Dicabut').length
-                    : 0
+                : publicStats?.sertifikatCount
             }
             sertifikatList={firebaseUser?.emailVerified ? sertifikatList : []}
             lspProfile={lspProfile}

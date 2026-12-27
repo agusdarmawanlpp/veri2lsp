@@ -12,22 +12,12 @@ export const ALL_MENU_ITEMS: MenuDefinition[] = [
   { id: 'dashboard', label: 'Dashboard Utama', group: 'main', groupLabel: 'Menu Utama' },
   { id: 'ujian-online', label: 'Ujian Online (CBT)', group: 'main', groupLabel: 'Menu Utama' },
 
-  // Manajemen Pengguna
-  { id: 'master-user', label: 'Data User', group: 'master', groupLabel: 'Manajemen Pengguna' },
-  {
-    id: 'master-user-auth-sync',
-    label: 'Status Akun & Log Aktivitas API',
-    group: 'master',
-    groupLabel: 'Manajemen Pengguna'
-  },
-
   // Master Data
+  { id: 'master-user', label: 'Data User', group: 'master', groupLabel: 'Master Data' },
   { id: 'master-asesi', label: 'Data Asesi', group: 'master', groupLabel: 'Master Data' },
   { id: 'master-asesor', label: 'Data Asesor', group: 'master', groupLabel: 'Master Data' },
-  { id: 'master-skema', label: 'Daftar Skema Sertifikasi', group: 'master', groupLabel: 'Master Data' },
+  { id: 'master-skema', label: 'Skema Sertifikasi', group: 'master', groupLabel: 'Master Data' },
   { id: 'master-unit', label: 'Unit Kompetensi', group: 'master', groupLabel: 'Master Data' },
-  { id: 'master-skema-dokumen', label: 'Dokumen Skema', group: 'master', groupLabel: 'Master Data' },
-  { id: 'master-skema-asesor', label: 'Pemetaan Skema Asesor', group: 'master', groupLabel: 'Master Data' },
   { id: 'master-elemen', label: 'Elemen Kompetensi', group: 'master', groupLabel: 'Master Data' },
   { id: 'master-kuk', label: 'KUK (Kriteria Unjuk Kerja)', group: 'master', groupLabel: 'Master Data' },
   { id: 'master-pokja', label: 'Kelompok Kerja', group: 'master', groupLabel: 'Master Data' },
@@ -54,7 +44,7 @@ export const ALL_MENU_ITEMS: MenuDefinition[] = [
   // Sertifikat, Laporan & Pengaturan
   { id: 'sertifikat', label: 'Penerbitan Sertifikat', group: 'sistem', groupLabel: 'Sertifikat, Laporan & Sistem' },
   { id: 'laporan', label: 'Laporan & Rekapitulasi', group: 'sistem', groupLabel: 'Sertifikat, Laporan & Sistem' },
-  { id: 'database-drive', label: 'Database Google Sheets API', group: 'sistem', groupLabel: 'Sertifikat, Laporan & Sistem' },
+  { id: 'database-drive', label: 'Database Sheet & Drive', group: 'sistem', groupLabel: 'Sertifikat, Laporan & Sistem' },
   { id: 'pengaturan-role', label: 'Pengaturan Menu Role', group: 'sistem', groupLabel: 'Sertifikat, Laporan & Sistem' },
   { id: 'pengaturan', label: 'Pengaturan Sistem', group: 'sistem', groupLabel: 'Sertifikat, Laporan & Sistem' }
 ];
@@ -69,7 +59,6 @@ export const DEFAULT_ROLE_PERMISSIONS: RoleMenuPermissions = {
     'master-asesi',
     'master-tuk',
     'master-skema',
-    'master-skema-dokumen',
     'pelaksanaan-jadwal',
     'pelaksanaan-pendaftaran',
     'ujian-online',
@@ -117,8 +106,6 @@ export const DEFAULT_ROLE_PERMISSIONS: RoleMenuPermissions = {
     'master-asesi',
     'master-asesor',
     'master-skema',
-    'master-skema-dokumen',
-    'master-skema-asesor',
     'pelaksanaan-jadwal',
     'pelaksanaan-umpanbalik',
     'pelaksanaan-keputusan',
@@ -216,7 +203,6 @@ const IA02_ASESI_MIGRATION_KEY = 'lsp_unindra_role_menu_ia02_asesi_v1';
 const IA05_ASESI_MIGRATION_KEY = 'lsp_unindra_role_menu_ia05_asesi_v1';
 const AK03_UMPANBALIK_MIGRATION_KEY = 'lsp_unindra_role_menu_ak03_umpanbalik_v1';
 const AK02_KEPUTUSAN_MIGRATION_KEY = 'lsp_unindra_role_menu_ak02_keputusan_v1';
-const SKEMA_DOK_ASESOR_MIGRATION_KEY = 'lsp_unindra_role_menu_skema_dok_asesor_v1';
 
 export const loadRolePermissions = (): RoleMenuPermissions => {
   try {
@@ -288,21 +274,6 @@ export const loadRolePermissions = (): RoleMenuPermissions => {
       }
       localStorage.setItem(AK02_KEPUTUSAN_MIGRATION_KEY, '1');
     }
-    if (!localStorage.getItem(SKEMA_DOK_ASESOR_MIGRATION_KEY)) {
-      if (!merged.adminTUK.includes('master-skema-dokumen')) {
-        merged.adminTUK = [...merged.adminTUK, 'master-skema-dokumen'];
-        changed = true;
-      }
-      if (!merged.pimpinan.includes('master-skema-dokumen')) {
-        merged.pimpinan = [...merged.pimpinan, 'master-skema-dokumen'];
-        changed = true;
-      }
-      if (!merged.pimpinan.includes('master-skema-asesor')) {
-        merged.pimpinan = [...merged.pimpinan, 'master-skema-asesor'];
-        changed = true;
-      }
-      localStorage.setItem(SKEMA_DOK_ASESOR_MIGRATION_KEY, '1');
-    }
     if (changed) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
     }
@@ -325,7 +296,6 @@ export const saveRolePermissions = (perms: RoleMenuPermissions): RoleMenuPermiss
     localStorage.setItem(IA05_ASESI_MIGRATION_KEY, '1');
     localStorage.setItem(AK03_UMPANBALIK_MIGRATION_KEY, '1');
     localStorage.setItem(AK02_KEPUTUSAN_MIGRATION_KEY, '1');
-    localStorage.setItem(SKEMA_DOK_ASESOR_MIGRATION_KEY, '1');
   } catch {
     // ignore storage quota errors
   }

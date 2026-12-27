@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 ### Authentication & Master Collections (`/master_users`, `/user_email_index`, `/master_skema`, `/master_muk`, `/master_tuk`, `/master_asesor`, `/master_asesi`, `/jadwal_uji`, `/sertifikat_records`, `/app_settings`)
-- **Email Verification Gate**: All collections deny access unless `request.auth != null && request.auth.token.email_verified == true`.
+- **Email Verification Gate**: All PII and write operations deny access unless `request.auth != null && request.auth.token.email_verified == true`. Strictly zero-PII public catalogs (`/public_asesor_directory` active/cuti, `/master_skema` active, `/app_settings` with `isPublicConfig == true` including `public_stats` aggregate integers) are readable for public landing display while writes remain strictly Admin-gated.
 - **Registered-Email Authentication Gate & `/user_email_index/{emailKey}`**:
   - Client login verifies the signed-in email exists in `/master_users` (backed by `/user_email_index/{emailKey}`) before permitting dashboard entry; unregistered emails are signed out and directed to register first.
   - Self-registration `create` on `/master_users/{userId}` and `/user_email_index/{emailKey}` by a non-admin MUST strictly enforce `role == 'asesi'` and `status == 'Aktif'`.
@@ -14,8 +14,7 @@
 - **PII Isolation (`/master_asesi`, `/master_asesor`, `/sertifikat_records`)**:
   - Never readable via blanket `isSignedIn()` queries. `list` & `get` strictly scope to `ownerUid == request.auth.uid`, matching user `email`, assigned `asesorEmail`, or `isAdmin()` / `isBootstrappedAdmin()`.
 - **Catalog & Public Directory Collections (`/master_skema`, `/master_muk`, `/master_tuk`, `/jadwal_uji`, `/public_asesor_directory`, `/app_settings`)**:
-  - `get`/`list` scoped to active/published catalog state or `ownerUid` or Admin.
-  - `/master_skema` (`status == 'Aktif'`), `/public_asesor_directory` (`isPublicDirectory == true`), and `/app_settings` (`isPublicConfig == true && settingType in ['lsp_profile', 'public_stats']`) expose strictly zero-PII catalog and aggregate integer count summaries (`asesiCount`, `asesorCount`, `skemaCount`, `sertifikatCount`) for the public landing page.
+  - `get`/`list` scoped to active/published catalog state (public non-PII read allowed for active `master_skema`, active/cuti `public_asesor_directory`, and `app_settings` with `isPublicConfig == true`) or `ownerUid` or Admin. Private `app_settings` (`isPublicConfig == false`) remain Admin-only.
   - `/public_asesor_directory` is a strict zero-PII split collection mirrored from `/master_asesor` containing only public MET directory fields (`nama`, `nomerMet`, `fotoUrl`, `kategori`, skema, status); mutations restricted to Admin (or matching verified Asesor on own record without status tamper).
   - `master_skema` & `master_tuk` mutations restricted to Admin / Admin TUK; `master_muk` & `jadwal_uji` mutations restricted to Admin / Admin TUK / Asesor role.
   - `jadwal_uji` nested `asesiList` strips PII (`phone`, `nik`, `email`) and bounds size <= 100.

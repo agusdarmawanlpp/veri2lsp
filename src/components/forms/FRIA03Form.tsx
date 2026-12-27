@@ -1,4 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
   Calendar,
@@ -7,6 +8,7 @@ import {
   ClipboardCheck,
   Cloud,
   CloudOff,
+  Database,
   Download,
   HelpCircle,
   Layers,
@@ -20,12 +22,11 @@ import {
   Trash2,
   XCircle
 } from 'lucide-react';
+import { auth, googleAuthProvider } from '../../firebase';
 import { INITIAL_SKEMA } from '../../data/mockData';
 import {
   APL01Data,
   Asesi,
-  Asesor,
-  AsesorSkemaRelation,
   IA03AssessmentData,
   IA03PertanyaanItem,
   JadwalUji,
@@ -41,14 +42,8 @@ import {
   subscribeIA03Assessments
 } from '../../utils/ia03Firestore';
 import { exportIa03Pdf } from '../../utils/ia03PdfExport';
-import {
-  getAuthenticatedUser,
-  isSheetsSessionActive,
-  subscribeAuthSession
-} from '../../utils/sheetsApiClient';
 import { SignaturePad } from '../common/SignaturePad';
 import { SweetAlert } from '../common/SweetAlert';
-import { getSkemasForRole } from '../../utils/skemaAccess';
 
 interface FRIA03FormProps {
   currentUser?: User | null;
@@ -56,8 +51,6 @@ interface FRIA03FormProps {
   skemaList?: SkemaSertifikasi[];
   masterMukList?: MasterMUK[];
   asesiList?: Asesi[];
-  asesorList?: Asesor[];
-  asesorSkemaList?: AsesorSkemaRelation[];
   jadwalList?: JadwalUji[];
 }
 
@@ -108,6 +101,7 @@ class IA03ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
 
 const IA03_LOCAL_PREFIX = 'lsp_unindra_ia03_v1_';
 const IA03_LOCAL_INDEX_KEY = 'lsp_unindra_ia03_index_v1';
+const BOOTSTRAPPED_ADMIN_EMAIL = 'agusdarmawanlpp@gmail.com';
 
 const loadLocalIa03 = (docId: string): IA03AssessmentData | null => {
   try {
@@ -280,11 +274,8 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
   asesiList = [],
   jadwalList = []
 }) => {
-  const [sessionUser, setSessionUser] = useState<User | null>(() => getAuthenticatedUser());
-  const activeSessionReady = Boolean(sessionUser || isSheetsSessionActive());
-  const activeUid = sessionUser?.id || currentUser?.id || '';
-  const activeEmail = sessionUser?.email || currentUser?.email || '';
-
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
+  const [isConnectingAuth, setIsConnectingAuth] = useState(false);
   const [firestoreRecords, setFirestoreRecords] = useState<Record<string, IA03AssessmentData>>({});
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
   const [firestoreError, setFirestoreError] = useState<string>('');
@@ -297,8 +288,8 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
   const [newKunciJawaban, setNewKunciJawaban] = useState<string>('');
 
   useEffect(() => {
-    const unsub = subscribeAuthSession((user) => {
-      setSessionUser(user);
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
       if (!user) {
         setFirestoreRecords({});
       }
@@ -307,11 +298,11 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!activeSessionReady) return;
+    if (!firebaseUser) return;
     setFirestoreError('');
     const unsub = subscribeIA03Assessments(
-      activeUid,
-      activeEmail,
+      firebaseUser.uid,
+      firebaseUser.email,
       (list) => {
         const map: Record<string, IA03AssessmentData> = {};
         list.forEach((rec) => {
@@ -325,7 +316,7 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
       }
     );
     return () => unsub();
-  }, [activeSessionReady, activeUid, activeEmail]);
+  }, [firebaseUser]);
 
   // Asesi candidates
   const asesiCandidates = useMemo(() => {
@@ -546,7 +537,7 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
   });
 
   const existingInFirestore = firestoreRecords[activeDocId];
-  const isAdminAuth = sessionUser?.role === 'admin' || currentUser?.role === 'admin';
+  const isAdminAuth = firebaseUser?.email === BOOTSTRAPPED_ADMIN_EMAIL;
   const isLockedTerminalForNonAdmin = Boolean(
     existingInFirestore &&
       existingInFirestore.rekomendasi !== 'Proses' &&
@@ -567,6 +558,28 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
     [ia03Data.pertanyaanItems]
   );
   const assessedCount = kompetenCount + belumKompetenCount;
+
+  const handleConnectFirebase = async (): Promise<FirebaseUser | null> => {
+    setIsConnectingAuth(true);
+    try {
+      const res = await signInWithPopup(auth, googleAuthProvider);
+      setFirebaseUser(res.user);
+      return res.user;
+    } catch (err) {
+      setAlertState({
+        isOpen: true,
+        type: 'warning',
+        title: 'Autentikasi Database Diperlukan',
+        message:
+          err instanceof Error
+            ? `Gagal menghubungkan akun Google untuk akses Firestore: ${err.message}`
+            : 'Gagal menghubungkan akun Google untuk database.'
+      });
+      return null;
+    } finally {
+      setIsConnectingAuth(false);
+    }
+  };
 
   const handleAddPertanyaan = () => {
     if (!newPertanyaan.trim()) {
@@ -718,19 +731,27 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
     setLocalRefreshTick((t) => t + 1);
     setIa03Data(payload);
 
-    if (!activeSessionReady || !activeUid) {
-      setAlertState({
-        isOpen: true,
-        type: 'info',
-        title: 'Tersimpan di Cache Lokal',
-        message: `Rekaman FR.IA.03 unit ${payload.kodeUnit} untuk ${payload.asesiName} tersimpan secara lokal. Login ke aplikasi untuk menyinkronkannya ke Google Sheets.`
-      });
-      return;
+    let activeAuth = firebaseUser;
+    if (!activeAuth) {
+      activeAuth = await handleConnectFirebase();
+      if (!activeAuth) {
+        setAlertState({
+          isOpen: true,
+          type: 'info',
+          title: 'Tersimpan di Cache Lokal',
+          message: `Rekaman FR.IA.03 unit ${payload.kodeUnit} untuk ${payload.asesiName} tersimpan secara lokal. Hubungkan akun Google Anda untuk menyinkronkannya ke database Firestore.`
+        });
+        return;
+      }
     }
 
     setIsSaving(true);
     try {
-      const saved = await saveIA03AssessmentToFirestore(payload, activeUid);
+      const saved = await saveIA03AssessmentToFirestore(
+        payload,
+        activeAuth.uid,
+        Boolean(existingInFirestore)
+      );
       saveLocalIa03(saved);
       setLocalRefreshTick((t) => t + 1);
       setIa03Data(saved);
@@ -738,17 +759,17 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
         isOpen: true,
         type: 'success',
         title: 'FR.IA.03 Tersimpan Individual ke Database!',
-        message: `Pertanyaan, jawaban asesi, catatan asesor, dan penilaian unit ${saved.kodeUnit} (${saved.asesiName} · ${saved.kompetenCount} K / ${saved.belumKompetenCount} BK · ${saved.rekomendasi}) berhasil disimpan ke Google Sheets.`
+        message: `Pertanyaan, jawaban asesi, catatan asesor, dan penilaian unit ${saved.kodeUnit} (${saved.asesiName} · ${saved.kompetenCount} K / ${saved.belumKompetenCount} BK · ${saved.rekomendasi}) berhasil disimpan ke Firestore.`
       });
     } catch (err) {
       setAlertState({
         isOpen: true,
         type: 'error',
-        title: 'Gagal Menyimpan ke Google Sheets',
+        title: 'Gagal Menyimpan ke Firestore',
         message:
           err instanceof Error
-            ? `Data tersimpan lokal, namun penulisan Google Sheets gagal: ${err.message}`
-            : 'Gagal menyimpan ke database Google Sheets.'
+            ? `Data tersimpan lokal, namun penulisan Firestore gagal: ${err.message}`
+            : 'Gagal menyimpan ke database Firestore.'
       });
     } finally {
       setIsSaving(false);
@@ -822,20 +843,20 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
             )}
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded font-semibold text-[11px] border ${
-                activeSessionReady
+                firebaseUser
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-slate-50 text-gray-600 border-gray-200'
               }`}
             >
-              {activeSessionReady ? (
+              {firebaseUser ? (
                 <>
                   <Cloud className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Google Sheets Terhubung ({activeEmail || activeUid})</span>
+                  <span>Database Terhubung ({firebaseUser.email})</span>
                 </>
               ) : (
                 <>
                   <CloudOff className="w-3.5 h-3.5 text-gray-400" />
-                  <span>Google Sheets Belum Terhubung</span>
+                  <span>Database Belum Terhubung</span>
                 </>
               )}
             </span>
@@ -858,6 +879,17 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
             <Download className="w-3.5 h-3.5 text-[#0D6EFD]" />
             <span>{isExportingPdf ? 'Mengekspor...' : 'Cetak PDF FR.IA.03'}</span>
           </button>
+          {!firebaseUser && (
+            <button
+              type="button"
+              onClick={handleConnectFirebase}
+              disabled={isConnectingAuth}
+              className="px-3.5 py-2 text-xs font-bold text-white bg-[#0D6EFD] hover:bg-blue-700 rounded-xl shadow-sm inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>{isConnectingAuth ? 'Menghubungkan...' : 'Hubungkan Database'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1473,7 +1505,7 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
                         >
                           {inCloud ? (
                             <>
-                              <Cloud className="w-3 h-3" /> Google Sheets
+                              <Cloud className="w-3 h-3" /> Firestore
                             </>
                           ) : (
                             'Lokal'
@@ -1513,21 +1545,8 @@ const FRIA03FormContent: React.FC<FRIA03FormProps> = ({
   );
 };
 
-export const FRIA03Form: React.FC<FRIA03FormProps> = (props) => {
-  const baseList = props.skemaList && props.skemaList.length > 0 ? props.skemaList : INITIAL_SKEMA;
-  const scopedSkemaList = useMemo(() => {
-    const res = getSkemasForRole(
-      baseList,
-      props.currentUser,
-      props.asesorList || [],
-      props.asesorSkemaList || []
-    );
-    return res.length > 0 ? res : baseList;
-  }, [baseList, props.currentUser, props.asesorList, props.asesorSkemaList]);
-
-  return (
-    <IA03ErrorBoundary>
-      <FRIA03FormContent {...props} skemaList={scopedSkemaList} />
-    </IA03ErrorBoundary>
-  );
-};
+export const FRIA03Form: React.FC<FRIA03FormProps> = (props) => (
+  <IA03ErrorBoundary>
+    <FRIA03FormContent {...props} />
+  </IA03ErrorBoundary>
+);

@@ -1365,14 +1365,9 @@ service cloud.firestore {
 
     match /app_settings/{settingId} {
       allow get: if isValidId(settingId) && (
-        (existing().isPublicConfig == true && existing().settingType in ['lsp_profile', 'public_stats']) ||
-        (isSignedIn() && (existing().isPublicConfig == true || isAdmin()))
+        existing().isPublicConfig == true || (isSignedIn() && isAdmin())
       );
-      allow list: if (
-        resource.data.isPublicConfig == true && resource.data.settingType in ['lsp_profile', 'public_stats']
-      ) || (
-        isSignedIn() && (resource.data.isPublicConfig == true || isBootstrappedAdmin())
-      );
+      allow list: if resource.data.isPublicConfig == true || isBootstrappedAdmin();
       allow create: if isSignedIn()
         && isValidId(settingId)
         && isValidAppSetting(incoming())

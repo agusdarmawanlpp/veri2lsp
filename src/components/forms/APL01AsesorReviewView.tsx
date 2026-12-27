@@ -34,14 +34,11 @@ import {
 } from '../../utils/apl01PdfExport';
 import { SignaturePad } from '../common/SignaturePad';
 import { SweetAlert } from '../common/SweetAlert';
-import { getSkemasForRole } from '../../utils/skemaAccess';
-import type { AsesorSkemaRelation } from '../../types';
 
 interface APL01AsesorReviewViewProps {
   submissions: APL01Data[];
   skemaList: SkemaSertifikasi[];
   asesorList: Asesor[];
-  asesorSkemaList?: AsesorSkemaRelation[];
   currentUser?: User | null;
   onSaveReview: (updated: APL01Data) => void;
 }
@@ -73,15 +70,10 @@ export const APL01AsesorReviewView: React.FC<APL01AsesorReviewViewProps> = ({
   submissions,
   skemaList,
   asesorList,
-  asesorSkemaList = [],
   currentUser,
   onSaveReview
 }) => {
   const isAsesorRole = currentUser?.role === 'asesor';
-  const scopedSkemaList = useMemo(
-    () => getSkemasForRole(skemaList, currentUser, asesorList, asesorSkemaList),
-    [skemaList, currentUser, asesorList, asesorSkemaList]
-  );
 
   const matchedAsesor = useMemo(() => {
     if (!currentUser) return undefined;
@@ -563,7 +555,7 @@ export const APL01AsesorReviewView: React.FC<APL01AsesorReviewViewProps> = ({
               className="px-3 py-2 text-xs bg-gray-50 border border-gray-200 rounded-xl font-semibold text-gray-700 focus:outline-none focus:border-[#0D6EFD] max-w-[240px]"
             >
               <option value="all">Semua Skema Sertifikasi</option>
-              {scopedSkemaList.map((s) => (
+              {skemaList.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.namaSkema}
                 </option>

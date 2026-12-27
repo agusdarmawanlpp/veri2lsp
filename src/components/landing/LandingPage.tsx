@@ -88,9 +88,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     cert?: SertifikatData;
   } | null>(null);
 
-  const activeSkemaList = (skemaList !== undefined ? skemaList : INITIAL_SKEMA).filter(
-    (s) => s.status !== 'Nonaktif'
-  );
+  const activeSkemaList = skemaList && skemaList.length > 0 ? skemaList : INITIAL_SKEMA;
   const activeJadwalList = jadwalList && jadwalList.length > 0 ? jadwalList : INITIAL_JADWAL;
   const activeAsesorList = asesorList !== undefined ? asesorList : INITIAL_ASESOR;
 
@@ -240,7 +238,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-400">Total Skema Terverifikasi:</span>
                       <span className="text-white font-bold">
-                        {skemaCount ?? activeSkemaList.length} Skema Sertifikasi
+                        {(skemaCount ?? activeSkemaList.length).toLocaleString('id-ID')} Skema Sertifikasi
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-xs">
